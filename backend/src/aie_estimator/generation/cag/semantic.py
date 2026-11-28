@@ -11,7 +11,7 @@ from typing import Any, Final
 # --- Third Party Libraries ---
 from openai import AsyncOpenAI
 import redis.asyncio as redis
-from redis.commands.search.field import TagField, TextField, VectorField
+from redis.commands.search.field import TagField, VectorField
 from redis.commands.search.index_definition import IndexDefinition, IndexType
 from redis.commands.search.query import Query
 from redis.exceptions import RedisError, ResponseError
@@ -133,16 +133,15 @@ class EstimationSemanticCache:
         - `TagField("bucket")`: Partitions the search space by exact category string
           (request options, tier, and prompt version, separated by underscores). It prevents linguistic
           stemming or tokenization, ensuring exact literal equality filtering.
-        - `TextField("result_json")`: Stores the serialized JSON representation of the validated
-          `BaseTierEstimation` for immediate retrieval upon a cache hit.
         - `VectorField("embedding", "FLAT", ...)`: Stores the 1,536-dimensional FLOAT32 vector representation.
           Uses FLAT indexing with COSINE distance metric for exact nearest-neighbor search.
+        - `result_json` is intentionally omitted from the index schema: it is never queried or sorted,
+          so skipping full-text indexing saves RAM/CPU while `return_fields` still reads it from the Hash.
 
         Execution is idempotent: if the index already exists, `ResponseError` is caught and suppressed.
         """
         schema = (
             TagField("bucket"),
-            TextField("result_json"),
             VectorField(
                 "embedding",
                 "FLAT",
@@ -231,7 +230,7 @@ class EstimationSemanticCache:
             1. Form the deterministic bucket tag (``@bucket:{...}``) from the prompt version, tier and request options.
             2. Compute the vector embedding (``self.embedding_dimensions`` dimensions) of ``request.description``.
                If embedding generation fails, return None (fail open).
-            3. Issue a RediSearch KNN vector query against ``self.index_name``:
+            3. Issue a RediSearch KNN (K-Nearest Neighbors) vector query against ``self.index_name``:
                ``(@bucket:{<bucket>})=>[KNN 1 @embedding $vec AS vector_distance]``
                - ``@bucket``: Filters to documents possessing the identical bucket tag.
                - ``=>[KNN 1 ...]``: Finds the 1-nearest neighbor to vector ``$vec``.
@@ -267,9 +266,14 @@ class EstimationSemanticCache:
 
         # Build RediSearch KNN vector query targeting the bucket partition.
         query_str = f"(@bucket:{{{escape_tag(bucket)}}})=>[KNN 1 @embedding $vec AS vector_distance]"
+        
+        # `return_fields` projects (extracts) only the stored `result_json` from the Hash value and the query-computed 
+        # `vector_distance`, avoiding unnecessary transfer of `bucket` and the raw 6,144-byte `embedding` vector.
         query = Query(query_str).sort_by("vector_distance").return_fields("result_json", "vector_distance").dialect(2)
 
         try:
+            # `search_results` is an instance of the class redis.commands.search.result.Result 
+            # which contains: .total, .duration, and .docs (a list of Document objects, in this case just one).
             search_results = await self.redis.ft(self.index_name).search(
                 query,
                 query_params={"vec": vector_to_bytes(embedding)},
@@ -283,6 +287,8 @@ class EstimationSemanticCache:
             log.info("semantic_cache_entry_missed", bucket=bucket, reason="empty_index")
             return None
 
+        # `top_hit` is a RediSearch `Document` containing the Redis key (`id`) and only the
+        # fields requested via `return_fields` (`result_json` and `vector_distance`).
         top_hit = search_results.docs[0]
         # RediSearch COSINE distance ranges from 0.0 (identical) to 2.0 (opposite).
         distance = float(getattr(top_hit, "vector_distance", 1.0))
@@ -342,7 +348,7 @@ class EstimationSemanticCache:
             return
 
         key = make_semantic_key(bucket, request.description, namespace=self.key_namespace)
-        payload = {
+        value = {
             "bucket": bucket,
             "result_json": result.model_dump_json(),
             "embedding": vector_to_bytes(embedding),
@@ -350,7 +356,7 @@ class EstimationSemanticCache:
 
         try:
             # Store document as a Redis Hash matching the schema definitions.
-            await self.redis.hset(key, mapping=payload)
+            await self.redis.hset(key, mapping=value)
             if self.ttl > 0:
                 await self.redis.expire(key, self.ttl)
 

@@ -206,13 +206,14 @@ class EstimationService:
 
         # Dual-write: cache validated payload in both Tier 1 exact-match and Tier 2 semantic caches.
         structured_result: BaseTierEstimation = response["result"]
-        cache_payload = {
-            **response,
-            "tier": tier.value,
-            "result": structured_result.model_dump(mode="json"),
-        }
+
         if self.exact_cache is not None and exact_cache_key is not None:
-            await self.exact_cache.set(exact_cache_key, cache_payload)
+            cache_value = {
+                **response,
+                "tier": tier.value,
+                "result": structured_result.model_dump(mode="json"),
+            }
+            await self.exact_cache.set(exact_cache_key, cache_value)
 
         if self.semantic_cache is not None:
             await self.semantic_cache.store(request, structured_result, version, tier=tier)

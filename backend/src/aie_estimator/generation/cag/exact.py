@@ -1,4 +1,5 @@
 # src/aie_estimator/generation/cag/exact.py
+"""Exact-match Redis cache for estimation responses with fail-open error handling."""
 
 # --- Python Standard Library ---
 from functools import lru_cache
@@ -20,7 +21,7 @@ from aie_estimator.settings import get_settings
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 
 DEFAULT_CACHE_TIMEOUT: Final[float] = 1.0
-CACHE_KEY_PREFIX: Final[str] = "estimation"
+CACHE_KEY_PREFIX: Final[str] = "estimation:exact"
 
 
 class EstimationExactCache:
@@ -109,14 +110,14 @@ class EstimationExactCache:
         :return: Deserialized response dictionary if present, or None on cache miss or connection error.
         """
         try:
-            cached = await self.redis.get(key)
+            value = await self.redis.get(key)
         except RedisError as e:
             log.warning("exact_cache_lookup_failed", error=repr(e))
             return None
 
-        if cached and isinstance(cached, (str, bytes, bytearray)):
+        if value and isinstance(value, (str, bytes, bytearray)):
             try:
-                data = json.loads(cached)
+                data = json.loads(value)
                 if isinstance(data, dict):
                     log.info("exact_cache_entry_retrieved", key_prefix=key[:24])
                     return data
@@ -127,17 +128,17 @@ class EstimationExactCache:
         log.info("exact_cache_entry_missed", key_prefix=key[:24])
         return None
 
-    async def set(self, key: str, response: dict[str, Any], ttl: int | None = None) -> None:
+    async def set(self, key: str, value: dict[str, Any], ttl: int | None = None) -> None:
         """
         Persist an estimation response dictionary in cache with an expiration deadline asynchronously.
 
         :param key: Cache key identifier.
-        :param response: Response dictionary to store.
+        :param value: Response dictionary to store.
         :param ttl: Optional TTL override in seconds; defaults to configured instance TTL.
         """
         effective_ttl = ttl if ttl is not None else self.ttl
         try:
-            await self.redis.set(key, json.dumps(response), ex=effective_ttl)
+            await self.redis.set(key, json.dumps(value), ex=effective_ttl)
             log.info("exact_cache_entry_stored", key_prefix=key[:24], ttl=effective_ttl)
         except RedisError as e:
             log.warning("exact_cache_store_failed", error=repr(e))
