@@ -10,7 +10,7 @@ leaking malformed keys into vector payloads or metadata filters.
 """
 
 # --- Python Standard Library ---
-from typing import Any, Final, Literal, Self
+from typing import Any, Literal, Self
 
 # --- Third Party Libraries ---
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,17 +18,22 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # Closed literal domains ensure typos fail loudly (HTTP 422) instead of polluting metadata filters.
 Sector = Literal["finance", "ecommerce", "healthcare", "industrial"]
 Complexity = Literal["low", "medium", "high"]
-
-# Enforce strict config for all models
-# str_strip_whitespace tells Pydantic, when validating str-type fields, to remove
-# blank spaces at the beginning and end of each value before saving it in the model
-_STRICT_CONFIG: Final[ConfigDict] = ConfigDict(extra="forbid", str_strip_whitespace=True)
+ChunkingStrategy = Literal[
+    "structural",
+    "recursive",
+    "hierarchical",
+    "semantic",
+    "propositional",
+    "contextual_retrieval",
+]
 
 
 class ClientMetadata(BaseModel):
     """Client ownership metadata attached to a historical budget."""
 
-    model_config = _STRICT_CONFIG
+    # str_strip_whitespace tells Pydantic, when validating str-type fields, to remove
+    # blank spaces at the beginning and end of each value before saving it in the model
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, description="Client company name (excluded from embedded text and chunk metadata).")
     sector: Sector = Field(description="Client business sector.")
@@ -38,9 +43,10 @@ class ClientMetadata(BaseModel):
 class BudgetComponent(BaseModel):
     """Single technical work component within a historical budget."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    component_id: str = Field(min_length=1, description="Stable component identifier within the budget, e.g. 'AUTH-001'.")
+    component_id: str = Field(min_length=1,
+                              description="Stable component identifier within the budget, e.g. 'AUTH-001'.")
     name: str = Field(min_length=1, description="Short human-readable component name.")
     description: str = Field(min_length=1, description="Detailed description of the component work.")
     tech_stack: list[str] = Field(default_factory=list, description="Technologies used in this component.")
@@ -55,7 +61,7 @@ class BudgetComponent(BaseModel):
 class HistoricalBudget(BaseModel):
     """Normalized component-based historical budget consumed by the RAG pipeline."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     budget_id: str = Field(min_length=1, description="Stable budget identifier, e.g. 'BUD-2024-001'.")
     client_metadata: ClientMetadata
@@ -84,9 +90,10 @@ class HistoricalBudget(BaseModel):
 class Chunk(BaseModel):
     """Embeddable text fragment with filterable non-embedded metadata and token count."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    chunk_id: str = Field(min_length=1, description="Deterministic identifier formatted as '{budget_id}::{component_id}'.")
+    chunk_id: str = Field(min_length=1,
+                          description="Deterministic identifier formatted as '{budget_id}::{component_id}'.")
     text: str = Field(min_length=1, description="Contextualized text sent to the embeddings API.")
     metadata: dict[str, Any] = Field(
         default_factory=dict,
@@ -104,18 +111,41 @@ class EmbeddedChunk(Chunk):
     )
 
 
+class ChunkingResult(BaseModel):
+    """Immutable chunk list and per-call telemetry returned by a chunking strategy."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, frozen=True)
+
+    chunks: list[Chunk] = Field(default_factory=list, description="Ordered chunks produced for the input budgets.")
+    extra_api_calls: int = Field(
+        default=0,
+        ge=0,
+        description="Auxiliary embedding or LLM calls executed during chunking.",
+    )
+    extra_cost_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Estimated USD cost of auxiliary chunking API calls.",
+    )
+    latency_ms: float = Field(default=0.0, ge=0.0, description="Wall-clock chunking duration in milliseconds.")
+
+
 class EmbeddingIngestRequest(BaseModel):
     """Request payload for embedding ingestion."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     budgets: list[HistoricalBudget] = Field(min_length=1, description="Historical budgets to chunk and embed.")
+    strategy: ChunkingStrategy = Field(
+        default="structural",
+        description="Chunking strategy identifier resolved from the application chunker registry.",
+    )
 
 
 class EmbeddingIngestStats(BaseModel):
     """Aggregate token, count, and USD cost metrics for an embedding ingest call."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     total_budgets: int = Field(ge=0, description="Number of input budgets processed.")
     total_chunks: int = Field(ge=0, description="Number of chunks generated and embedded.")
@@ -126,7 +156,7 @@ class EmbeddingIngestStats(BaseModel):
 class EmbeddingIngestResponse(BaseModel):
     """Response envelope containing vectorized chunks and aggregate ingest statistics."""
 
-    model_config = _STRICT_CONFIG
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     chunks: list[EmbeddedChunk]
     stats: EmbeddingIngestStats

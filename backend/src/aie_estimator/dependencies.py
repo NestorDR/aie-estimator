@@ -5,6 +5,7 @@ from functools import lru_cache
 from typing import Final
 
 # --- Third Party Libraries ---
+from anthropic import AsyncAnthropic
 from fastapi import Depends, Header, HTTPException, Request, status
 from openai import AsyncOpenAI
 from psycopg_pool import AsyncConnectionPool
@@ -31,13 +32,20 @@ from aie_estimator.generation.cag import (
 )
 from aie_estimator.generation.agentic.critic_service import Critic
 from aie_estimator.domain.estimations_service import EstimationService
+from aie_estimator.domain.schemas.embeddings import ChunkingStrategy
 from aie_estimator.generation.conversation.compression.policy import CompressionPolicy
 from aie_estimator.generation.conversation.store import SessionStore
 from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.generation.rag.chunking.protocol import Chunker
+from aie_estimator.generation.rag.chunking.strategies.contextual_retrieval import ContextualRetrievalChunker
+from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
+from aie_estimator.generation.rag.chunking.strategies.propositional import PropositionalChunker
+from aie_estimator.generation.rag.chunking.strategies.recursive import RecursiveChunker
+from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticChunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.settings import Settings, get_settings as _get_settings
+from aie_estimator.utils.constants import PROVIDER_PREFIXES
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 
@@ -85,15 +93,61 @@ def get_embedder(
     return OpenAIEmbedder(client=client)
 
 
-def get_chunker() -> Chunker:
+@lru_cache(maxsize=1)
+def get_anthropic_client() -> AsyncAnthropic | None:
     """
-    Construct the budget chunking strategy used by the embedding ingest endpoint.
+    Return the cached ``AsyncAnthropic`` client when ``anthropic_api_key`` is configured.
 
-    Typed as the ``Chunker`` protocol so Session 7 strategies can replace it without router changes.
-
-    :return: Stateless ``JSONStructuralChunker`` instance.
+    :return: Cached ``AsyncAnthropic`` client, or ``None`` if the API key is unset or empty.
     """
-    return JSONStructuralChunker()
+    settings = get_settings()
+    api_key = settings.anthropic_api_key.get_secret_value().strip() if settings.anthropic_api_key else ""
+    if not api_key:
+        return None
+    return AsyncAnthropic(api_key=api_key, max_retries=2)
+
+
+def _has_any_llm_api_key(settings: Settings) -> bool:
+    """
+    Check whether at least one chat LLM provider key is configured for LiteLLM/native dispatch.
+
+    :param settings: Application settings instance.
+
+    :return: ``True`` if any provider key is non-empty, ``False`` otherwise.
+    """
+    return any(
+        bool((secret := getattr(settings, f"{provider}_api_key", None)) and secret.get_secret_value().strip())
+        for provider in PROVIDER_PREFIXES
+    )
+
+
+def get_chunker_registry(
+    embedder: OpenAIEmbedder | None = Depends(get_embedder),
+    anthropic_client: AsyncAnthropic | None = Depends(get_anthropic_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[ChunkingStrategy, Chunker | None]:
+    """
+    Construct the strategy-keyed chunker registry used by the embedding ingest endpoint.
+
+    Strategies whose required provider credentials are unset resolve to ``None`` so
+    the router returns HTTP 503 rather than failing with ``KeyError``.
+
+    :param embedder: Optional ``OpenAIEmbedder`` for ``semantic`` chunking.
+    :param anthropic_client: Optional ``AsyncAnthropic`` client for ``contextual_retrieval``.
+    :param settings: Application settings used to check LLM provider availability.
+
+    :return: Mapping from every ``ChunkingStrategy`` name to a ``Chunker`` or ``None``.
+    """
+    return {
+        "structural": JSONStructuralChunker(),
+        "recursive": RecursiveChunker(),
+        "hierarchical": HierarchicalChunker(),
+        "semantic": SemanticChunker(embedder=embedder) if embedder is not None else None,
+        "propositional": PropositionalChunker() if _has_any_llm_api_key(settings) else None,
+        "contextual_retrieval": (
+            ContextualRetrievalChunker(client=anthropic_client) if anthropic_client is not None else None
+        ),
+    }
 
 
 def get_exact_cache(settings: Settings = Depends(get_settings)) -> EstimationExactCache | None:

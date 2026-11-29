@@ -39,6 +39,17 @@ def _get_encoding(model: str) -> tiktoken.Encoding:
         return tiktoken.get_encoding(_FALLBACK_ENCODING)
 
 
+def get_encoding(model: str | None = None) -> tiktoken.Encoding:
+    """
+    Return the cached ``tiktoken`` BPE encoding for ``model`` (or ``Settings.embedding_model``).
+
+    :param model: Optional embedding model identifier.
+
+    :return: Cached ``tiktoken.Encoding`` instance.
+    """
+    return _get_encoding(model or get_settings().embedding_model)
+
+
 def count_tokens(text: str, model: str | None = None) -> int:
     """
     Count BPE tokens in ``text`` using the configured embedding model encoding.
@@ -48,5 +59,4 @@ def count_tokens(text: str, model: str | None = None) -> int:
 
     :return: Exact token count as an integer.
     """
-    resolved_model = model or get_settings().embedding_model
-    return len(_get_encoding(resolved_model).encode(text))
+    return len(get_encoding(model).encode(text))

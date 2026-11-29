@@ -12,8 +12,11 @@ from openai import APIConnectionError, RateLimitError
 import pytest
 
 # --- App modules ---
-from aie_estimator.dependencies import get_chunker, get_embedder, get_settings
+from aie_estimator.dependencies import get_chunker_registry, get_embedder, get_settings
+from aie_estimator.domain.schemas.embeddings import Chunk, ChunkingResult
 from aie_estimator.foundation.llm.pricing import estimate_cost
+from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
+from aie_estimator.generation.rag.chunking.strategies.recursive import RecursiveChunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 
 _URL: Final[str] = "/api/v1/embeddings/ingest"
@@ -66,12 +69,16 @@ def clean_dependency_overrides(client: TestClient) -> Generator[None, None, None
 
 def _override_embedder(client: TestClient, embedder: object | None) -> None:
     """
-    Install the structural chunker and the given embedder double as dependency overrides.
+    Install the chunker registry and the given embedder double as dependency overrides.
 
     :param client: Shared TestClient fixture.
     :param embedder: Embedder double, or ``None`` to simulate a missing API key.
     """
-    client.app.dependency_overrides[get_chunker] = JSONStructuralChunker
+    client.app.dependency_overrides[get_chunker_registry] = lambda: {
+        "structural": JSONStructuralChunker(),
+        "recursive": RecursiveChunker(),
+        "hierarchical": HierarchicalChunker(),
+    }
     client.app.dependency_overrides[get_embedder] = lambda: embedder
 
 
@@ -122,8 +129,12 @@ def test_ingest_unpriced_model_reports_zero_cost(client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "payload",
-    [{"budgets": []}, {"budgets": _PAYLOAD["budgets"], "unexpected": 1}],
-    ids=["empty_budgets", "unknown_field"],
+    [
+        {"budgets": []},
+        {"budgets": _PAYLOAD["budgets"], "unexpected": 1},
+        {"budgets": _PAYLOAD["budgets"], "strategy": "unsupported"},
+    ],
+    ids=["empty_budgets", "unknown_field", "unsupported_strategy"],
 )
 def test_ingest_invalid_payload_returns_422(client: TestClient, payload: dict[str, Any]) -> None:
     """
@@ -193,6 +204,75 @@ def test_ingest_missing_embedder_returns_503(client: TestClient) -> None:
     assert response.json()["detail"] == "Embedding service is not available."
 
 
+@pytest.mark.parametrize(
+    ("strategy", "expected_ids", "vectors"),
+    [
+        ("recursive", ["BUD-2024-001::r0"], [[0.1, 0.2]]),
+        (
+            "hierarchical",
+            ["BUD-2024-001::parent", "BUD-2024-001::AUTH-001", "BUD-2024-001::PAY-001"],
+            [[0.1], [0.2], [0.3]],
+        ),
+    ],
+    ids=["recursive", "hierarchical"],
+)
+def test_ingest_dispatches_explicit_strategy_and_rolls_extra_cost(
+    client: TestClient,
+    strategy: str,
+    expected_ids: list[str],
+    vectors: list[list[float]],
+) -> None:
+    """
+    GIVEN a valid payload with an explicit chunking strategy
+    WHEN POST /api/v1/embeddings/ingest is called
+    THEN the registry resolves the requested strategy and embeds its chunks.
+
+    :param client: Shared TestClient fixture.
+    :param strategy: Strategy name submitted in the request body.
+    :param expected_ids: Deterministic chunk identifiers expected in the response.
+    :param vectors: Mocked embedding vectors matching the expected chunk count.
+    """
+    embedder = MagicMock()
+    embedder.embed_many = AsyncMock(return_value=vectors)
+    _override_embedder(client, embedder)
+
+    response = client.post(_URL, json={**_PAYLOAD, "strategy": strategy})
+
+    assert response.status_code == 200
+    assert [chunk["chunk_id"] for chunk in response.json()["chunks"]] == expected_ids
+
+
+def test_ingest_adds_chunking_extra_cost_to_estimated_cost(client: TestClient) -> None:
+    """
+    GIVEN a chunker returning non-zero extra_cost_usd on an unpriced embedding model
+    WHEN POST /api/v1/embeddings/ingest is called
+    THEN estimated_cost_usd includes ChunkingResult.extra_cost_usd.
+
+    :param client: Shared TestClient fixture.
+    """
+    class _CostlyStubChunker:
+        strategy_name = "structural"
+
+        async def chunk(self, budgets: list[Any]) -> ChunkingResult:
+            return ChunkingResult(
+                chunks=[Chunk(chunk_id="BUD-2024-001::AUTH-001", text="stub", metadata={}, token_count=1)],
+                extra_api_calls=1,
+                extra_cost_usd=0.05,
+                latency_ms=1.0,
+            )
+
+    embedder = MagicMock()
+    embedder.embed_many = AsyncMock(return_value=[[0.9, 0.8]])
+    client.app.dependency_overrides[get_chunker_registry] = lambda: {"structural": _CostlyStubChunker()}
+    client.app.dependency_overrides[get_embedder] = lambda: embedder
+    client.app.dependency_overrides[get_settings] = lambda: MagicMock(embedding_model="unpriced-model")
+
+    response = client.post(_URL, json=_PAYLOAD)
+
+    assert response.status_code == 200
+    assert response.json()["stats"]["estimated_cost_usd"] == pytest.approx(0.05)
+
+
 def test_ingest_unversioned_path_is_not_exposed(client: TestClient) -> None:
     """
     GIVEN the application routes
@@ -202,3 +282,30 @@ def test_ingest_unversioned_path_is_not_exposed(client: TestClient) -> None:
     :param client: Shared TestClient fixture.
     """
     assert client.post("/embeddings/ingest", json=_PAYLOAD).status_code == 404
+
+
+def test_ingest_unavailable_chunker_strategy_returns_503(client: TestClient) -> None:
+    """
+    GIVEN a chunker registry where contextual_retrieval is None (missing ANTHROPIC_API_KEY)
+    WHEN POST /api/v1/embeddings/ingest is called with strategy='contextual_retrieval'
+    THEN HTTP 503 is returned and embed_many is never called.
+
+    :param client: Shared TestClient fixture.
+    """
+    embedder = MagicMock()
+    embedder.embed_many = AsyncMock()
+    client.app.dependency_overrides[get_embedder] = lambda: embedder
+    client.app.dependency_overrides[get_chunker_registry] = lambda: {
+        "structural": JSONStructuralChunker(),
+        "recursive": RecursiveChunker(),
+        "hierarchical": HierarchicalChunker(),
+        "semantic": None,
+        "propositional": None,
+        "contextual_retrieval": None,
+    }
+
+    response = client.post(_URL, json={**_PAYLOAD, "strategy": "contextual_retrieval"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Requested chunking strategy is not available."
+    embedder.embed_many.assert_not_called()

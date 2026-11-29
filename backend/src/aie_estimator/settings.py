@@ -74,6 +74,18 @@ class Settings(BaseSettings):
     embedding_dimensions: int = Field(default=DEFAULT_EMBEDDING_DIMENSIONS, gt=0)
     embedding_batch_size: int = Field(default=100, gt=0)
 
+    # Chunking strategy settings (RAG pipeline)
+    semantic_breakpoint_percentile: float = Field(default=95.0, ge=0.0, le=100.0)
+    propositional_chunker_model: str = DEFAULT_FAST_PROFILE
+    contextual_chunker_model: str = "claude-haiku-5-5"
+    chunking_llm_max_concurrency: int = Field(default=5, gt=0)
+
+    # Chunking strategy settings (RAG pipeline)
+    semantic_breakpoint_percentile: float = Field(default=95.0, ge=0.0, le=100.0)
+    propositional_chunker_model: str = DEFAULT_FAST_PROFILE
+    contextual_chunker_model: str = "claude-haiku-5-5"
+    chunking_llm_max_concurrency: int = Field(default=5, gt=0)
+
     # Cache settings
     redis_host: str = "localhost"
     redis_port: int = 6379

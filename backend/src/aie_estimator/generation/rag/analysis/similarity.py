@@ -8,11 +8,10 @@ while preserving explicit guards for zero-norm and mismatched-dimension vectors.
 """
 
 # --- Python Standard Library ---
-from collections.abc import Sequence
 import math
 
 
-def cosine_similarity(vector_a: Sequence[float], vector_b: Sequence[float]) -> float:
+def cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
     """
     Compute the cosine similarity between two numeric vectors.
 

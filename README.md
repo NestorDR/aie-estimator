@@ -14,7 +14,7 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 
 - **Domain** ([`backend/src/aie_estimator/domain/`](backend/src/aie_estimator/domain/)): Core estimation orchestration (`estimations_service.py`, `exceptions.py`) and Pydantic v2 contracts (`schemas/`).
 - **Foundation** ([`backend/src/aie_estimator/foundation/`](backend/src/aie_estimator/foundation/)): Shared infrastructure—attachments (`attachments/`), guardrails (`guardrails/`), multi-provider LLM dispatch (`llm/`), PostgreSQL persistence (`persistence/`), and versioned Jinja2 templates (`prompts/`).
-- **Generation** ([`backend/src/aie_estimator/generation/`](backend/src/aie_estimator/generation/)): Actor-Critic-Boss orchestration (`agentic/`), two-tier Redis caching (`cag/`), conversational session state (`conversation/`), and RAG structural chunking & async embeddings (`rag/`).
+- **Generation** ([`backend/src/aie_estimator/generation/`](backend/src/aie_estimator/generation/)): Actor-Critic-Boss orchestration (`agentic/`), two-tier Redis caching (`cag/`), conversational session state (`conversation/`), and RAG chunking & async embeddings (`rag/`).
 - **API** ([`backend/src/aie_estimator/api/`](backend/src/aie_estimator/api/)): FastAPI HTTP routes (`POST /api/v1/estimate`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{session_id}`, `POST /api/v1/sessions/{session_id}/estimate`, `POST /api/v1/sessions/{session_id}/estimate-acb`, `POST /api/v1/ingestion/runs`, `GET /api/v1/ingestion/jobs/{job_id}`, `POST /api/v1/embeddings/ingest`, `GET /health`, `GET /`).
 - **Ingestion** ([`backend/src/aie_estimator/ingestion/`](backend/src/aie_estimator/ingestion/)): Offline corpus ingestion package (`catalog/`, `documents/`, `loaders/`, `parsers/`, `cleaning/`, `normalizers/`, `pii/`, `orchestrator.py`, `inspect_budgets.py`) separated from the latency-bound online CAG estimation path.
 - **Configuration & Composition** ([`settings.py`](backend/src/aie_estimator/settings.py), [`dependencies.py`](backend/src/aie_estimator/dependencies.py), [`server.py`](backend/src/aie_estimator/server.py)): `pydantic-settings` environment management, cached dependency injection factories, and FastAPI application factory (`create_app`).
@@ -166,7 +166,7 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/sessions/{session_id}/estimate-acb` | Executes a bounded Actor-Critic-Boss conversational estimation returning `BossTrace` |
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
-| `POST` | `/api/v1/embeddings/ingest` | Stateless: chunks historical budgets per component, embeds them, and returns vectors with token and cost stats (see [RAG Embedding](docs/rag-embedding.md)) |
+| `POST` | `/api/v1/embeddings/ingest` | Stateless: chunks historical budgets (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds them, and returns vectors with token and cost stats (see [RAG Embedding](docs/rag-embedding.md)) |
 
 See [API Schemas & Data Contracts](docs/api-schemas.md), [Conversational Sessions](docs/conversational-sessions.md), and [Multi-Format Ingestion Pipeline](docs/multi-format-ingestion.md) for payload contracts, multipart examples, and error mappings.
 
@@ -200,7 +200,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [PostgreSQL Persistence](docs/postgres-persistence.md): Async `psycopg_pool` lifecycle, versioned `.sql` delta migrations, and `JobsRepository` / `MappingsRepository` / `QuarantinedRecordsRepository`.
 - [Prompt Engine](docs/prompt-engine.md): Versioned Jinja2 templates and decoupled prompt/API versioning.
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
-- [RAG Structural Chunking & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `Chunk` contracts, `Chunker` protocol, 1:1 `JSONStructuralChunker`, and curated sample dataset.
+- [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`) and embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`) strategies, and Late Chunking ADR.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.

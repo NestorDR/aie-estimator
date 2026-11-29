@@ -9,16 +9,25 @@ metadata, omission of ``client_metadata.name``, and homogeneous
 """
 
 # --- Python Standard Library ---
+import asyncio
 import json
 from pathlib import Path
 from typing import Final
 
 # --- Third Party Libraries ---
+from pydantic import ValidationError
 import pytest
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
+from aie_estimator.domain.schemas.embeddings import (
+    BudgetComponent,
+    ChunkingResult,
+    ClientMetadata,
+    EmbeddingIngestRequest,
+    HistoricalBudget,
+)
+from aie_estimator.generation.rag.chunking.helpers import serialize_budget
 from aie_estimator.generation.rag.chunking.protocol import Chunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 from aie_estimator.generation.rag.embedding.tokenizer import count_tokens
@@ -80,11 +89,15 @@ def test_structural_chunker_maps_components_one_to_one_in_order(
     """
     chunker: Chunker = JSONStructuralChunker()
     assert chunker.strategy_name == "structural"
-    chunks = chunker.chunk(budgets)
+    result = asyncio.run(chunker.chunk(budgets))
 
-    assert [chunk.chunk_id for chunk in chunks] == expected_ids
+    assert isinstance(result, ChunkingResult)
+    assert result.extra_api_calls == 0
+    assert result.extra_cost_usd == 0.0
+    assert result.latency_ms >= 0.0
+    assert [chunk.chunk_id for chunk in result.chunks] == expected_ids
     # Repeatability check guarantees deterministic IDs and text across calls.
-    assert chunks == chunker.chunk(budgets)
+    assert result.chunks == asyncio.run(chunker.chunk(budgets)).chunks
 
 
 def test_structural_chunker_renders_header_metadata_and_exact_tokens() -> None:
@@ -96,7 +109,7 @@ def test_structural_chunker_renders_header_metadata_and_exact_tokens() -> None:
     """
     budget = _make_budget(budget_id="BUD-2024-001", client_name="SecretBank SA", component_ids=("AUTH-001",))
 
-    [chunk] = JSONStructuralChunker().chunk([budget])
+    [chunk] = asyncio.run(JSONStructuralChunker().chunk([budget])).chunks
 
     assert chunk.chunk_id == "BUD-2024-001::AUTH-001"
     assert chunk.text.startswith(
@@ -128,8 +141,9 @@ def test_structural_chunker_omits_client_name_and_emits_homogeneous_log() -> Non
     budget = _make_budget(budget_id="BUD-2024-009", client_name=client_name, component_ids=("API-001", "DB-002"))
 
     with structlog.testing.capture_logs() as captured:
-        chunks = JSONStructuralChunker().chunk([budget])
+        result = asyncio.run(JSONStructuralChunker().chunk([budget]))
 
+    chunks = result.chunks
     for chunk in chunks:
         assert client_name not in chunk.text
         assert client_name not in json.dumps(chunk.metadata)
@@ -154,7 +168,7 @@ def test_structural_chunker_processes_curated_sample_corpus() -> None:
     raw_budgets = json.loads(_SAMPLE_BUDGETS_PATH.read_text(encoding="utf-8"))
     budgets = [HistoricalBudget.model_validate(item) for item in raw_budgets]
 
-    chunks = JSONStructuralChunker().chunk(budgets)
+    chunks = asyncio.run(JSONStructuralChunker().chunk(budgets)).chunks
 
     assert len(chunks) == 60
     assert len({chunk.chunk_id for chunk in chunks}) == 60
@@ -163,3 +177,38 @@ def test_structural_chunker_processes_curated_sample_corpus() -> None:
     for chunk in chunks:
         assert not any(name in chunk.text for name in client_names)
         assert "name" not in chunk.metadata
+
+
+def test_serialize_budget_includes_all_components_and_omits_client_name() -> None:
+    """
+    GIVEN a HistoricalBudget with multiple components and a confidential client name
+    WHEN serialize_budget is called
+    THEN project summary, total hours, and every component are rendered without client_metadata.name.
+    """
+    budget = _make_budget(budget_id="BUD-2024-010", client_name="HiddenClient LLC", component_ids=("A-1", "B-2"))
+
+    serialized = serialize_budget(budget)
+
+    assert "Mobile banking API with OAuth 2.0" in serialized
+    assert "Total hours: 160" in serialized
+    assert "Component A-1" in serialized
+    assert "Component B-2" in serialized
+    assert "HiddenClient LLC" not in serialized
+
+
+def test_chunking_result_is_frozen_and_request_validates_strategy() -> None:
+    """
+    GIVEN ChunkingResult and EmbeddingIngestRequest contracts
+    WHEN mutating ChunkingResult or supplying an unsupported strategy
+    THEN ValidationError is raised while valid strategies default to structural.
+    """
+    result = ChunkingResult()
+    with pytest.raises(ValidationError):
+        result.extra_api_calls = 1  # type: ignore[misc]
+
+    budget = _make_budget()
+    default_req = EmbeddingIngestRequest(budgets=[budget])
+    assert default_req.strategy == "structural"
+
+    with pytest.raises(ValidationError, match=r"Input should be"):
+        EmbeddingIngestRequest(budgets=[budget], strategy="unknown")  # type: ignore[arg-type]

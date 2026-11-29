@@ -9,7 +9,6 @@ and omits ``dimensions`` when it matches the model's native size.
 
 # --- Python Standard Library ---
 import asyncio
-from collections.abc import Sequence
 import time
 from typing import Any, Final
 
@@ -62,11 +61,11 @@ class OpenAIEmbedder:
         vectors, _ = await self._create_batch([text])
         return vectors[0]
 
-    async def embed_many(self, texts: Sequence[str]) -> list[list[float]]:
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
         """
-        Generate embedding vectors for a sequence of texts using batched API calls.
+        Generate embedding vectors for a list of texts using batched API calls.
 
-        :param texts: Ordered sequence of input texts to embed.
+        :param texts: Ordered list of input texts to embed.
 
         :return: Embedding vectors aligned with the input sequence order.
         """

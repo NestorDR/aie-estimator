@@ -8,11 +8,10 @@ inheritance boilerplate or premature LLM-chunker cost attributes.
 """
 
 # --- Python Standard Library ---
-from collections.abc import Sequence
 from typing import Protocol
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import Chunk, HistoricalBudget
+from aie_estimator.domain.schemas.embeddings import ChunkingResult, HistoricalBudget
 
 
 class Chunker(Protocol):
@@ -25,12 +24,12 @@ class Chunker(Protocol):
         """Stable identifier for the chunking strategy."""
         ...
 
-    def chunk(self, budgets: Sequence[HistoricalBudget]) -> list[Chunk]:
+    async def chunk(self, budgets: list[HistoricalBudget]) -> ChunkingResult:
         """
-        Split historical budgets into embeddable chunks.
+        Split historical budgets into embeddable chunks with per-call telemetry.
 
-        :param budgets: Ordered sequence of historical budgets to chunk.
+        :param budgets: Ordered list of historical budgets to chunk.
 
-        :return: Ordered list of chunks ready for embedding generation.
+        :return: Immutable ``ChunkingResult`` with ordered chunks and cost/latency telemetry.
         """
         ...

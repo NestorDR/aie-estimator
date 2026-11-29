@@ -17,7 +17,11 @@ from pypdf import PdfWriter
 import pytest
 
 # --- App modules ---
-from aie_estimator.dependencies import get_openai_client as get_rag_openai_client, get_session_store
+from aie_estimator.dependencies import (
+    get_anthropic_client as get_rag_anthropic_client,
+    get_openai_client as get_rag_openai_client,
+    get_session_store,
+)
 from aie_estimator.foundation.guardrails.input import get_moderation_client
 from aie_estimator.model_catalog import get_model_catalog
 from aie_estimator.server import create_app
@@ -39,6 +43,7 @@ def _clear_all_caches() -> None:
     get_semantic_cache.cache_clear()
     get_moderation_client.cache_clear()
     get_rag_openai_client.cache_clear()
+    get_rag_anthropic_client.cache_clear()
     get_session_store.cache_clear()
 
 
