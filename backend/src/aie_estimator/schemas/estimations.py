@@ -1,4 +1,4 @@
-# src/aie_estimator/domain/schemas/estimations.py
+# src/aie_estimator/schemas/estimations.py
 
 # --- Python Standard Library ---
 from enum import Enum

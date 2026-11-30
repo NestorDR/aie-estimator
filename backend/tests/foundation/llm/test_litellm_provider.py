@@ -12,7 +12,7 @@ import litellm
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import PmEstimation
+from aie_estimator.schemas.estimations import PmEstimation
 from aie_estimator.domain.exceptions import LLMProviderError
 from aie_estimator.foundation.llm.generation_options import GenerationOptions
 from aie_estimator.foundation.llm.litellm_provider import call_litellm_router, get_litellm_router

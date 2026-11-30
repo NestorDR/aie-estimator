@@ -12,7 +12,7 @@ from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import TranscriptDocument, TranscriptMetadata
+from aie_estimator.schemas.embeddings import TranscriptDocument, TranscriptMetadata
 from aie_estimator.generation.rag.chunking.transcript import TopicSegmentationChunker, _parse_utterances
 
 

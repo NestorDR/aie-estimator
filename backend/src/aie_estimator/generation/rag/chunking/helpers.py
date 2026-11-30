@@ -15,7 +15,7 @@ from typing import Any, Final
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, Chunk, ChunkingResult, HistoricalBudget
+from aie_estimator.schemas.embeddings import BudgetComponent, Chunk, ChunkingResult, HistoricalBudget
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 

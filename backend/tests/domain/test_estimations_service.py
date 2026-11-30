@@ -11,7 +11,7 @@ import pytest
 # --- App modules ---
 from aie_estimator.foundation.attachments.extractor import AttachmentExtractionError
 from aie_estimator.foundation.guardrails.input import InputGuardrailViolation
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     DetailLevel,
     EstimationRequest,
     OutputFormat,

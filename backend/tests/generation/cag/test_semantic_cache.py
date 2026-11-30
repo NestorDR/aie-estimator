@@ -11,7 +11,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     DetailLevel,
     EstimationRequest,
     PmEstimation,

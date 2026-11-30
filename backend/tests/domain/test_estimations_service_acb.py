@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.acb import CriticFeedback, CriticIssue
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.acb import CriticFeedback, CriticIssue
+from aie_estimator.schemas.estimations import (
     DetailLevel,
     OutputFormat,
     Phase,

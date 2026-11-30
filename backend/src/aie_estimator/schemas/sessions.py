@@ -1,4 +1,4 @@
-# src/aie_estimator/domain/schemas/sessions.py
+# src/aie_estimator/schemas/sessions.py
 
 # --- Python Standard Library ---
 from datetime import datetime

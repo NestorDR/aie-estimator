@@ -15,7 +15,7 @@ import yaml
 
 # --- App modules ---
 from aie_estimator.model_catalog import get_model_catalog
-from aie_estimator.domain.schemas.estimations import PmEstimation
+from aie_estimator.schemas.estimations import PmEstimation
 from aie_estimator.domain.exceptions import LLMProviderError, unwrap_exception
 from aie_estimator.foundation.llm.formatting import build_chat_messages, format_provider_response
 from aie_estimator.foundation.llm.generation_options import GenerationOptions

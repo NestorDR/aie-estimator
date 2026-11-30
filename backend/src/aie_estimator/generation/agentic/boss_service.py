@@ -8,8 +8,8 @@ from typing import Final
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.acb import ACBIteration, BossDecision, BossTrace, CriticFeedback
-from aie_estimator.domain.schemas.estimations import LOW_CONFIDENCE_THRESHOLD, BaseTierEstimation
+from aie_estimator.schemas.acb import ACBIteration, BossDecision, BossTrace, CriticFeedback
+from aie_estimator.schemas.estimations import LOW_CONFIDENCE_THRESHOLD, BaseTierEstimation
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 

@@ -18,7 +18,7 @@ from redis.exceptions import RedisError, ResponseError
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import BaseTierEstimation, EstimationRequest, PmEstimation
+from aie_estimator.schemas.estimations import BaseTierEstimation, EstimationRequest, PmEstimation
 from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.settings import get_settings
 from aie_estimator.utils.embeddings_utils import embedding_signature, resolve_request_dimensions

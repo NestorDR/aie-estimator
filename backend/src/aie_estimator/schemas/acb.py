@@ -1,4 +1,4 @@
-# src/aie_estimator/domain/schemas/acb.py
+# src/aie_estimator/schemas/acb.py
 
 """
 DTOs for the Actor-Critic-Boss audit trail.
@@ -11,7 +11,7 @@ from typing import Final, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import EstimationResponse
+from aie_estimator.schemas.estimations import EstimationResponse
 
 _MAX_CRITIC_ISSUES: Final[int] = 12
 

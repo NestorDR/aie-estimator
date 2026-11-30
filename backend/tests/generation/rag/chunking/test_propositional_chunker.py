@@ -11,7 +11,7 @@ import pytest
 
 # --- App modules ---
 from aie_estimator.domain.exceptions import LLMProviderError
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
+from aie_estimator.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
 from aie_estimator.generation.rag.chunking.strategies.propositional import PropositionalChunker, _Propositions
 
 

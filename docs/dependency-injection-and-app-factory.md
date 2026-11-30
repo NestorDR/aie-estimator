@@ -29,7 +29,7 @@ custom_app = create_app(settings=Settings(server_port=9000))
 ```python
 from fastapi import APIRouter, Depends
 from aie_estimator.dependencies import get_estimation_service
-from aie_estimator.domain.schemas.estimations import EstimationRequest, EstimationResponse
+from aie_estimator.schemas.estimations import EstimationRequest, EstimationResponse
 from aie_estimator.domain.estimations_service import EstimationService
 
 router = APIRouter(prefix="/api/v1")

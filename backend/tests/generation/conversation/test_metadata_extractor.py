@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import Phase, PmEstimation, TeamComposition
+from aie_estimator.schemas.estimations import Phase, PmEstimation, TeamComposition
 from aie_estimator.domain.exceptions import LLMProviderError
 from aie_estimator.foundation.llm import GenerationOptions
 from aie_estimator.generation.conversation.metadata_extractor import (

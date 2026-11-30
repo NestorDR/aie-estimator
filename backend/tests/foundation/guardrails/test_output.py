@@ -5,7 +5,7 @@ import pytest
 
 # --- App modules ---
 from aie_estimator.foundation.guardrails.output import enforce_scope_response
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     ComponentEstimation,
     CostRange,
     DeveloperEstimation,

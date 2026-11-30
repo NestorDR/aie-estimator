@@ -1,4 +1,4 @@
-# tests/domain/schemas/test_embeddings.py
+# tests/schemas/test_embeddings.py
 """
 Unit tests for strict Pydantic v2 RAG embedding pipeline schemas.
 
@@ -17,7 +17,7 @@ from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import (
+from aie_estimator.schemas.embeddings import (
     BudgetComponent,
     Chunk,
     ClientMetadata,
@@ -28,7 +28,7 @@ from aie_estimator.domain.schemas.embeddings import (
     HistoricalBudget,
 )
 
-_SAMPLE_BUDGETS_PATH: Final[Path] = Path(__file__).resolve().parents[3] / "data" / "samples" / "budgets_sample.json"
+_SAMPLE_BUDGETS_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "data" / "samples" / "budgets_sample.json"
 _VALID_COMPONENT: Final[dict[str, Any]] = {
     "component_id": "AUTH-001",
     "name": "OAuth 2.0 authentication backend",

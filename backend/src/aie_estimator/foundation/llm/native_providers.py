@@ -13,7 +13,7 @@ import structlog
 
 # --- App modules ---
 from aie_estimator.model_catalog import get_model_catalog
-from aie_estimator.domain.schemas.estimations import PmEstimation
+from aie_estimator.schemas.estimations import PmEstimation
 from aie_estimator.domain.exceptions import LLMProviderError, unwrap_exception
 from aie_estimator.foundation.llm.formatting import (
     build_chat_messages,

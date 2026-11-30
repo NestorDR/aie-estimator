@@ -12,7 +12,8 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 
 ## Architecture
 
-- **Domain** ([`backend/src/aie_estimator/domain/`](backend/src/aie_estimator/domain/)): Core estimation orchestration (`estimations_service.py`, `exceptions.py`) and Pydantic v2 contracts (`schemas/`).
+- **Domain** ([`backend/src/aie_estimator/domain/`](backend/src/aie_estimator/domain/)): Core estimation orchestration (`estimations_service.py`, `exceptions.py`).
+- **Schemas** ([`backend/src/aie_estimator/schemas/`](backend/src/aie_estimator/schemas/)): Shared Pydantic v2 data contracts (`estimations.py`, `acb.py`, `sessions.py`, `ingestion.py`, `embeddings.py`) used across all layers.
 - **Foundation** ([`backend/src/aie_estimator/foundation/`](backend/src/aie_estimator/foundation/)): Shared infrastructure—attachments (`attachments/`), guardrails (`guardrails/`), multi-provider LLM dispatch (`llm/`), PostgreSQL persistence (`persistence/`), and versioned Jinja2 templates (`prompts/`).
 - **Generation** ([`backend/src/aie_estimator/generation/`](backend/src/aie_estimator/generation/)): Actor-Critic-Boss orchestration (`agentic/`), two-tier Redis caching (`cag/`), conversational session state (`conversation/`), and RAG chunking & async embeddings (`rag/`).
 - **API** ([`backend/src/aie_estimator/api/`](backend/src/aie_estimator/api/)): FastAPI HTTP routes (`POST /api/v1/estimate`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{session_id}`, `POST /api/v1/sessions/{session_id}/estimate`, `POST /api/v1/sessions/{session_id}/estimate-acb`, `POST /api/v1/ingestion/runs`, `GET /api/v1/ingestion/jobs/{job_id}`, `POST /api/v1/embeddings/ingest`, `GET /health`, `GET /`).
@@ -72,10 +73,11 @@ aie-estimator/
 │   │       ├── llm_profiles.yml        # LiteLLM router profiles, tiers, and telemetry config
 │   │       ├── .env.example            # Example environment configuration
 │   │       ├── api/                    # FastAPI HTTP route handlers
-│   │       ├── domain/                 # Estimation orchestration, exceptions, and Pydantic schemas
+│   │       ├── domain/                 # Estimation orchestration and domain exceptions
 │   │       ├── foundation/             # Attachments, guardrails, LLM dispatch, persistence, prompts
 │   │       ├── generation/             # Agentic ACB, two-tier CAG caching, conversational sessions, RAG embeddings
 │   │       ├── ingestion/              # Offline corpus ingestion pipeline boundary
+│   │       ├── schemas/                # Shared Pydantic v2 data contracts across layers
 │   │       └── utils/                  # Canonical time, model, and session constants
 │   ├── tests/                          # Unit and integration test suites
 │   ├── .dockerignore

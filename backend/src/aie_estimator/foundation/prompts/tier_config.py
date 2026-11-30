@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Final
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     BaseTierEstimation,
     DeveloperEstimation,
     ExecutiveEstimation,

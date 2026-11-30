@@ -1,4 +1,4 @@
-# src/aie_estimator/domain/schemas/ingestion.py
+# src/aie_estimator/schemas/ingestion.py
 
 """
 Pydantic v2 schemas for the ingestion HTTP layer.

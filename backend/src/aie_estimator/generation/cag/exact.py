@@ -13,7 +13,7 @@ from redis.exceptions import RedisError
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import EstimationRequest
+from aie_estimator.schemas.estimations import EstimationRequest
 from aie_estimator.foundation.llm.generation_options import GenerationOptions
 from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.settings import get_settings

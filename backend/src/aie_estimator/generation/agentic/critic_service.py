@@ -9,8 +9,8 @@ import structlog
 
 # --- App modules ---
 from aie_estimator.foundation.prompts.loader import render_critic_prompt
-from aie_estimator.domain.schemas.acb import CriticFeedback
-from aie_estimator.domain.schemas.estimations import BaseTierEstimation
+from aie_estimator.schemas.acb import CriticFeedback
+from aie_estimator.schemas.estimations import BaseTierEstimation
 from aie_estimator.foundation.llm import GenerationOptions, call_llm
 from aie_estimator.generation.conversation.models import ProjectMetadata
 from aie_estimator.generation.conversation.tier_resolver import Tier

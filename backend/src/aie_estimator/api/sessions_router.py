@@ -13,9 +13,9 @@ import structlog
 from aie_estimator.foundation.attachments.extractor import validate_attachment_count
 from aie_estimator.dependencies import get_boss, get_caller_tier, get_critic, get_estimation_service, get_session_store
 from aie_estimator.model_catalog import ProviderMode, resolve_engine_model
-from aie_estimator.domain.schemas.acb import ACBResponse
-from aie_estimator.domain.schemas.estimations import DetailLevel, EstimationResponse, OutputFormat, ProjectType
-from aie_estimator.domain.schemas.sessions import CreateSessionResponse, SessionInfoResponse
+from aie_estimator.schemas.acb import ACBResponse
+from aie_estimator.schemas.estimations import DetailLevel, EstimationResponse, OutputFormat, ProjectType
+from aie_estimator.schemas.sessions import CreateSessionResponse, SessionInfoResponse
 from aie_estimator.generation.agentic.boss_service import Boss
 from aie_estimator.generation.agentic.critic_service import Critic
 from aie_estimator.domain.estimations_service import EstimationService

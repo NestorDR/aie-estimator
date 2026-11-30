@@ -1,11 +1,11 @@
-# tests/domain/schemas/test_estimations_tiers.py
+# tests/schemas/test_estimations_tiers.py
 
 # --- Third Party Libraries ---
 from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     ComponentEstimation,
     CostRange,
     DeveloperEstimation,

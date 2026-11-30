@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
+from aie_estimator.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
 from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticChunker
 
 

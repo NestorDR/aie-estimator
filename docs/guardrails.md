@@ -6,7 +6,7 @@
 
 | Layer | Type | Target | Implementation | Failure Policy |
 | :--- | :--- | :--- | :--- | :--- |
-| **Layer 1** | Input Syntactic | Request structure, character limits, enums | Pydantic v2 ([`EstimationRequest`](../backend/src/aie_estimator/domain/schemas/estimations.py)) | **Exception**: HTTP 422 Unprocessable Content |
+| **Layer 1** | Input Syntactic | Request structure, character limits, enums | Pydantic v2 ([`EstimationRequest`](../backend/src/aie_estimator/schemas/estimations.py)) | **Exception**: HTTP 422 Unprocessable Content |
 | **Layer 2** | Input Semantic | Content moderation, prompt injection, PII | `sanitize_input` / `sanitize_attachment_input` ([`input.py`](../backend/src/aie_estimator/foundation/guardrails/input.py)) | **Exception**: HTTP 400 (`sanitize_input`); **Redaction**: `[REDACTED_*]` on attachment PII (`sanitize_attachment_input`) |
 | **Layer 3** | Prompt Robustness | Role boundaries, refusal guidance | Jinja2 templates ([`foundation/prompts/estimation/v1/system.j2`](../backend/src/aie_estimator/foundation/prompts/estimation/v1/system.j2)) | **Filter**: Guides model to out-of-scope format |
 | **Layer 4** | Output Syntactic | Phase sum matches total, out-of-scope prefix | Instructor + `@model_validator` | **Fix-with-retry**: Re-prompts LLM up to `max_retries` |

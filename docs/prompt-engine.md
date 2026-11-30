@@ -17,7 +17,7 @@ from aie_estimator.foundation.prompts.loader import (
     render_conversation_summary_prompt,
     render_tier_estimation_prompt,
 )
-from aie_estimator.domain.schemas.estimations import DetailLevel, OutputFormat, ProjectType
+from aie_estimator.schemas.estimations import DetailLevel, OutputFormat, ProjectType
 from aie_estimator.generation.conversation.models import Message, ProjectMetadata
 from aie_estimator.generation.conversation.tier_resolver import Tier
 

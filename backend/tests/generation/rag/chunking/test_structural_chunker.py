@@ -20,7 +20,7 @@ import pytest
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import (
+from aie_estimator.schemas.embeddings import (
     BudgetComponent,
     ChunkingResult,
     ClientMetadata,

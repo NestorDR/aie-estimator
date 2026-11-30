@@ -4,7 +4,7 @@
 
 The Actor-Critic-Boss (ACB) pipeline decouples initial estimation generation (**Actor**), structured defect auditing (**Critic**), and bounded deterministic governance (**Boss**) on conversational sessions via `POST /api/v1/sessions/{session_id}/estimate-acb`.
 
-- **Schemas**: [acb.py](../backend/src/aie_estimator/domain/schemas/acb.py) (`CriticFeedback`, `CriticIssue`, `ACBIteration`, `BossTrace`, `ACBResponse`)
+- **Schemas**: [acb.py](../backend/src/aie_estimator/schemas/acb.py) (`CriticFeedback`, `CriticIssue`, `ACBIteration`, `BossTrace`, `ACBResponse`)
 - **Services**: [critic_service.py](../backend/src/aie_estimator/generation/agentic/critic_service.py), [boss_service.py](../backend/src/aie_estimator/generation/agentic/boss_service.py), [estimations_service.py](../backend/src/aie_estimator/domain/estimations_service.py)
 - **Prompts**: [critic/v1/system.j2](../backend/src/aie_estimator/foundation/prompts/critic/v1/system.j2), [critic/v1/user.j2](../backend/src/aie_estimator/foundation/prompts/critic/v1/user.j2), [estimation/v3/user.j2](../backend/src/aie_estimator/foundation/prompts/estimation/v3/user.j2), [loader.py](../backend/src/aie_estimator/foundation/prompts/loader.py)
 - **Router & DI**: [sessions_router.py](../backend/src/aie_estimator/api/sessions_router.py), [dependencies.py](../backend/src/aie_estimator/dependencies.py), [settings.py](../backend/src/aie_estimator/settings.py)

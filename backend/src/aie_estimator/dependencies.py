@@ -32,7 +32,7 @@ from aie_estimator.generation.cag import (
 )
 from aie_estimator.generation.agentic.critic_service import Critic
 from aie_estimator.domain.estimations_service import EstimationService
-from aie_estimator.domain.schemas.embeddings import ChunkingStrategy
+from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.generation.conversation.compression.policy import CompressionPolicy
 from aie_estimator.generation.conversation.store import SessionStore
 from aie_estimator.generation.conversation.tier_resolver import Tier

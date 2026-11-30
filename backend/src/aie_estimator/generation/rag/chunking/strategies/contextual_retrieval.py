@@ -18,7 +18,7 @@ from anthropic import AsyncAnthropic
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, Chunk, ChunkingResult, HistoricalBudget
+from aie_estimator.schemas.embeddings import BudgetComponent, Chunk, ChunkingResult, HistoricalBudget
 from aie_estimator.foundation.llm.pricing import estimate_cached_cost
 from aie_estimator.generation.rag.chunking.helpers import (
     component_metadata,

@@ -1,4 +1,4 @@
-# src/aie_estimator/domain/schemas/embeddings.py
+# src/aie_estimator/schemas/embeddings.py
 """
 Strict Pydantic v2 data contracts for the RAG embedding and chunking pipeline.
 

@@ -17,7 +17,7 @@ Pipeline flow:
 ### 1. Direct Lookup and Storage with `EstimationSemanticCache`
 
 ```python
-from aie_estimator.domain.schemas.estimations import EstimationRequest
+from aie_estimator.schemas.estimations import EstimationRequest
 from aie_estimator.dependencies import get_semantic_cache
 
 cache = get_semantic_cache()

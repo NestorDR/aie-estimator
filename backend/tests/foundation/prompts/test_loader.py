@@ -12,8 +12,8 @@ from aie_estimator.foundation.prompts.loader import (
     render_tier_estimation_prompt,
     resolve_prompt_version,
 )
-from aie_estimator.domain.schemas.acb import CriticFeedback, CriticIssue
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.acb import CriticFeedback, CriticIssue
+from aie_estimator.schemas.estimations import (
     BaseTierEstimation,
     ComponentEstimation,
     CostRange,

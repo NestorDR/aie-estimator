@@ -17,7 +17,7 @@ import time
 from typing import Final
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import Chunk, ChunkingResult, TranscriptDocument
+from aie_estimator.schemas.embeddings import Chunk, ChunkingResult, TranscriptDocument
 from aie_estimator.foundation.llm.pricing import estimate_cost
 from aie_estimator.generation.rag.analysis.similarity import cosine_similarity
 from aie_estimator.generation.rag.chunking.helpers import finalize_chunking_result

@@ -23,8 +23,8 @@ from aie_estimator.foundation.prompts.loader import (
     resolve_prompt_version,
 )
 from aie_estimator.foundation.prompts.tier_config import TIER_CONFIG
-from aie_estimator.domain.schemas.acb import CriticFeedback
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.acb import CriticFeedback
+from aie_estimator.schemas.estimations import (
     BaseTierEstimation,
     DetailLevel,
     EstimationRequest,

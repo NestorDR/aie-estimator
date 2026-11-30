@@ -9,7 +9,7 @@ import structlog
 
 # --- App modules ---
 from aie_estimator.dependencies import get_caller_tier, get_estimation_service
-from aie_estimator.domain.schemas.estimations import EstimationRequest, EstimationResponse
+from aie_estimator.schemas.estimations import EstimationRequest, EstimationResponse
 from aie_estimator.domain.estimations_service import EstimationService
 from aie_estimator.generation.conversation.tier_resolver import Tier
 

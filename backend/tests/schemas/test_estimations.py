@@ -1,4 +1,4 @@
-# tests/domain/schemas/test_estimations.py
+# tests/schemas/test_estimations.py
 
 # --- Python Standard Library ---
 from typing import Any
@@ -8,7 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     DetailLevel,
     EstimationRequest,
     EstimationResponse,

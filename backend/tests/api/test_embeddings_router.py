@@ -13,7 +13,7 @@ import pytest
 
 # --- App modules ---
 from aie_estimator.dependencies import get_chunker_registry, get_embedder, get_settings
-from aie_estimator.domain.schemas.embeddings import Chunk, ChunkingResult
+from aie_estimator.schemas.embeddings import Chunk, ChunkingResult
 from aie_estimator.foundation.llm.pricing import estimate_cost
 from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
 from aie_estimator.generation.rag.chunking.strategies.recursive import RecursiveChunker

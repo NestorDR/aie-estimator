@@ -15,7 +15,7 @@ import json
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
+from aie_estimator.schemas.embeddings import BudgetComponent, ClientMetadata, HistoricalBudget
 from aie_estimator.generation.rag.chunking.protocol import Chunker
 from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
 from aie_estimator.generation.rag.embedding.tokenizer import count_tokens

@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import (
+from aie_estimator.schemas.embeddings import (
     Chunk,
     ChunkingResult,
     HistoricalBudget,

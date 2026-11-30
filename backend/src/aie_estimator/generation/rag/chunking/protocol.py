@@ -11,7 +11,7 @@ inheritance boilerplate or premature LLM-chunker cost attributes.
 from typing import Protocol
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import ChunkingResult, HistoricalBudget
+from aie_estimator.schemas.embeddings import ChunkingResult, HistoricalBudget
 
 
 class Chunker(Protocol):

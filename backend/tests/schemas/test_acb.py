@@ -1,18 +1,18 @@
-# tests/domain/schemas/test_acb.py
+# tests/schemas/test_acb.py
 
 # --- Third Party Libraries ---
 from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.acb import (
+from aie_estimator.schemas.acb import (
     ACBIteration,
     ACBResponse,
     BossTrace,
     CriticFeedback,
     CriticIssue,
 )
-from aie_estimator.domain.schemas.estimations import CostRange, DurationRange, ExecutiveEstimation, TokenUsage
+from aie_estimator.schemas.estimations import CostRange, DurationRange, ExecutiveEstimation, TokenUsage
 from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.settings import Environment, Settings
 from aie_estimator.utils.constants import DEFAULT_FAST_PROFILE

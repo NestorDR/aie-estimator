@@ -36,7 +36,7 @@ from aie_estimator.ingestion.parsers.registry import ParserRegistry
 from aie_estimator.ingestion.pii.pseudonymizer import ConsistentPseudonymizer
 from aie_estimator.foundation.persistence.repositories.jobs import JobsRepository
 from aie_estimator.foundation.persistence.repositories.quarantine import QuarantinedRecordsRepository
-from aie_estimator.domain.schemas.ingestion import (
+from aie_estimator.schemas.ingestion import (
     IngestionJobResponse,
     IngestionRunRequest,
     IngestionRunResponse,

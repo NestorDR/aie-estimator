@@ -12,7 +12,7 @@ import time
 from typing import Final
 
 # --- App modules ---
-from aie_estimator.domain.schemas.embeddings import Chunk, ChunkingResult, HistoricalBudget
+from aie_estimator.schemas.embeddings import Chunk, ChunkingResult, HistoricalBudget
 from aie_estimator.generation.rag.chunking.helpers import finalize_chunking_result, serialize_budget
 from aie_estimator.generation.rag.embedding.tokenizer import count_tokens, get_encoding
 

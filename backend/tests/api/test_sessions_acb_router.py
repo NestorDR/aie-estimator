@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 # --- App modules ---
-from aie_estimator.domain.schemas.acb import CriticFeedback
-from aie_estimator.domain.schemas.estimations import Phase, PmEstimation, TeamComposition
+from aie_estimator.schemas.acb import CriticFeedback
+from aie_estimator.schemas.estimations import Phase, PmEstimation, TeamComposition
 from aie_estimator.generation.conversation.metadata_extractor import MetadataExtractionOutcome
 from aie_estimator.generation.conversation.models import ProjectMetadata
 from aie_estimator.utils.constants import DEFAULT_FAST_PROFILE

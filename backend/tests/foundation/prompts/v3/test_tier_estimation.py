@@ -6,7 +6,7 @@ import pytest
 # --- App modules ---
 from aie_estimator.foundation.prompts.loader import render_tier_estimation_prompt
 from aie_estimator.foundation.prompts.tier_config import TIER_CONFIG
-from aie_estimator.domain.schemas.estimations import DeveloperEstimation, ExecutiveEstimation, PmEstimation
+from aie_estimator.schemas.estimations import DeveloperEstimation, ExecutiveEstimation, PmEstimation
 from aie_estimator.generation.conversation.models import ProjectMetadata
 from aie_estimator.generation.conversation.tier_resolver import Tier
 

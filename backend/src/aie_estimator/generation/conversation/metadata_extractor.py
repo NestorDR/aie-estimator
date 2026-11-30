@@ -10,7 +10,7 @@ import structlog
 # --- App modules ---
 from aie_estimator.model_catalog import get_model_catalog
 from aie_estimator.foundation.prompts.loader import render_metadata_extraction_prompt
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     BaseTierEstimation,
     LOW_CONFIDENCE_THRESHOLD,
 )

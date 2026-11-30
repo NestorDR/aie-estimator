@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 # --- App modules ---
-from aie_estimator.domain.schemas.acb import CriticFeedback, CriticIssue
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.acb import CriticFeedback, CriticIssue
+from aie_estimator.schemas.estimations import (
     LOW_CONFIDENCE_THRESHOLD,
     ComponentEstimation,
     DeveloperEstimation,

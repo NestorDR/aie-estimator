@@ -4,7 +4,7 @@
 
 The RAG chunking layer converts normalized component-based historical budgets into embeddable chunks with contextual headers, filterable non-embedded metadata, and per-call telemetry:
 
-1. **Embedding Pipeline Schemas** ([`embeddings.py`](../backend/src/aie_estimator/domain/schemas/embeddings.py)): Strict Pydantic v2 contracts (`ClientMetadata`, `BudgetComponent`, `HistoricalBudget`, `Chunk`, `ChunkingResult`, `EmbeddedChunk`, `EmbeddingIngestRequest`, `EmbeddingIngestStats`, `EmbeddingIngestResponse`) enforcing `extra="forbid"`, closed `Sector`/`Complexity`/`ChunkingStrategy` literals, non-empty collections, and non-negative numeric bounds.
+1. **Embedding Pipeline Schemas** ([`embeddings.py`](../backend/src/aie_estimator/schemas/embeddings.py)): Strict Pydantic v2 contracts (`ClientMetadata`, `BudgetComponent`, `HistoricalBudget`, `Chunk`, `ChunkingResult`, `EmbeddedChunk`, `EmbeddingIngestRequest`, `EmbeddingIngestStats`, `EmbeddingIngestResponse`) enforcing `extra="forbid"`, closed `Sector`/`Complexity`/`ChunkingStrategy` literals, non-empty collections, and non-negative numeric bounds.
 2. **Async Chunker Protocol** ([`protocol.py`](../backend/src/aie_estimator/generation/rag/chunking/protocol.py)): Structural `Chunker(Protocol)` contract (`strategy_name: str` and `async def chunk(budgets) -> ChunkingResult`) returning an immutable `ChunkingResult(chunks, extra_api_calls, extra_cost_usd, latency_ms)` without mutable instance state.
 3. **Structural JSON Chunker & Shared Helpers** ([`structural.py`](../backend/src/aie_estimator/generation/rag/chunking/structural.py), [`helpers.py`](../backend/src/aie_estimator/generation/rag/chunking/helpers.py)): `JSONStructuralChunker` (`strategy_name="structural"`) plus shared `serialize_budget()` (client-safe full-budget prose), `render_component_text()`, `component_metadata()`, and `finalize_chunking_result()`, producing 1:1 component-to-chunk records with `{budget_id}::{component_id}` identifiers and exact BPE `token_count` via [`count_tokens()`](../backend/src/aie_estimator/generation/rag/embedding/tokenizer.py).
 4. **Deterministic Strategies** ([`strategies/`](../backend/src/aie_estimator/generation/rag/chunking/strategies/)):
@@ -28,7 +28,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from aie_estimator.domain.schemas.embeddings import HistoricalBudget
+from aie_estimator.schemas.embeddings import HistoricalBudget
 from aie_estimator.generation.rag.chunking.strategies.recursive import RecursiveChunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 
@@ -42,7 +42,7 @@ recursive_result = asyncio.run(RecursiveChunker().chunk(budgets))
 ```python
 from pathlib import Path
 
-from aie_estimator.domain.schemas.embeddings import TranscriptDocument, TranscriptMetadata
+from aie_estimator.schemas.embeddings import TranscriptDocument, TranscriptMetadata
 from aie_estimator.generation.rag.chunking.transcript import TopicSegmentationChunker
 
 doc = TranscriptDocument(

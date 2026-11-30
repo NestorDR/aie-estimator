@@ -7,7 +7,7 @@ from typing import Final, TypeVar
 import structlog
 
 # --- App modules ---
-from aie_estimator.domain.schemas.estimations import (
+from aie_estimator.schemas.estimations import (
     LOW_CONFIDENCE_THRESHOLD,
     OUT_OF_SCOPE_PREFIX,
     BaseTierEstimation,
