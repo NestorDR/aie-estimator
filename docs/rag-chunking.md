@@ -17,6 +17,7 @@ The RAG chunking layer converts normalized component-based historical budgets in
 6. **Transcript Topic Segmentation** ([`transcript.py`](../backend/src/aie_estimator/generation/rag/chunking/transcript.py)): Standalone async `TopicSegmentationChunker` (`strategy_name="topic_segmentation"`) consuming strict `TranscriptDocument` / `TranscriptMetadata` contracts. Parses `[HH:MM:SS] Speaker: text` turns (with untagged blank-line fallback), bypasses embedding calls when `< 3` utterances, detects topic shifts via `OpenAIEmbedder.embed_many()` + `cosine_similarity()` below `transcript_similarity_threshold` (`0.55`) with `min_chunk_tokens` (`50`) / `max_chunk_tokens` (`800`) guards, and emits `{meeting_id}::topic-{idx}` chunks with flat JSONB metadata (`chunk_type="transcript_topic"`).
 7. **Strategy Registry** ([`dependencies.py`](../backend/src/aie_estimator/dependencies.py)): `get_chunker_registry()` maps all six `ChunkingStrategy` names to `Chunker | None` (returning `None` when required provider credentials are unset); [`embeddings_router.py`](../backend/src/aie_estimator/api/embeddings_router.py) dispatches `POST /api/v1/embeddings/ingest` via `request.strategy` (default `"structural"`), returns HTTP `503` if `None`, and adds `ChunkingResult.extra_cost_usd` to `estimated_cost_usd`.
 8. **Curated Sample Datasets**: [`budgets_sample.json`](../backend/data/samples/budgets_sample.json) (17 normalized `HistoricalBudget` records, 60 components) and [`transcript_sample.txt`](../backend/data/samples/transcript_sample.txt) (PII-free multi-topic `[HH:MM:SS] Speaker: text` fixture), kept separate from the Session 6 offline ingestion catalog (`backend/data/catalog/catalog.yaml`).
+9. **Strategy Comparison & Evaluation** ([`comparison.py`](../backend/src/aie_estimator/generation/rag/analysis/comparison.py), [`compare_chunkers.py`](../backend/scripts/compare_chunkers.py), [`CHUNKING_COMPARISON.md`](../backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md)): Async `ChunkingComparator` computes corpus health stats (`n_chunks`, `min`/`p50`/`p95`/`max` via shared `percentile()`, `orphan < 20`, `obese > 800`, auxiliary + embedding USD cost, latency) and memoized top-`k` cosine retrieval, gracefully skipping `None` registry entries when credentials are unset. `evaluate_transcript_segmentation()` sweeps `TopicSegmentationChunker` thresholds on `TranscriptDocument` inputs.
 
 ---
 
@@ -50,6 +51,17 @@ doc = TranscriptDocument(
     metadata=TranscriptMetadata(meeting_date="2025-04-01", sector="finance", phase="discovery"),
 )
 transcript_result = asyncio.run(TopicSegmentationChunker(embedder=embedder).chunk([doc]))
+```
+
+```bash
+# Run strategy comparison on sample budgets + transcript calibration and write Markdown report
+# Windows wrapper (from backend/):
+auto\compare_chunkers.cmd --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents --output src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md
+# or:
+uv --directory backend run python scripts/compare_chunkers.py \
+  --json --plain-text --strategies all --queries default \
+  --show-stats --show-top-k 3 --resolve-parents \
+  --output src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md
 ```
 
 ---

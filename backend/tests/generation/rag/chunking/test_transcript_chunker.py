@@ -240,7 +240,7 @@ async def test_max_chunk_tokens_forces_split_at_utterance_boundary() -> None:
 @pytest.fixture
 def sample_transcript_text() -> str:
     """Load the synthetic multi-topic sample transcript outside async test bodies."""
-    sample_path = Path(__file__).resolve().parents[3] / "data" / "samples" / "transcript_sample.txt"
+    sample_path = Path(__file__).resolve().parents[4] / "data" / "samples" / "transcript_sample.txt"
     return sample_path.read_text(encoding="utf-8")
 
 

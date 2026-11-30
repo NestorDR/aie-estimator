@@ -33,6 +33,10 @@ auto\inspect-budgets.cmd  # or: uv run python -m aie_estimator.ingestion.inspect
 # Compare cosine similarity between two texts via OpenAI embeddings
 auto\compare_texts.cmd --1st "Backend services" --2nd "API development"
 # or: uv run python scripts/compare.py --1st "Backend services" --2nd "API development"
+
+# Compare chunking strategies on sample budgets and transcripts
+auto\compare_chunkers.cmd --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
+# or: uv run python scripts/compare_chunkers.py --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
 ```
 
 ## Code Quality & Tests

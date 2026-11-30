@@ -8,6 +8,7 @@ while preserving explicit guards for zero-norm and mismatched-dimension vectors.
 """
 
 # --- Python Standard Library ---
+from collections.abc import Sequence
 import math
 
 
@@ -32,3 +33,24 @@ def cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
+
+
+def percentile(values: Sequence[float | int], percentile_rank: float) -> float:
+    """
+    Compute the nearest-rank percentile of a numeric sequence.
+
+    Returns ``0.0`` when ``values`` is empty so summary stats degrade cleanly on zero-chunk results.
+
+    :param values: Sequence of numeric values.
+    :param percentile_rank: Target percentile in ``[0.0, 100.0]``.
+
+    :return: Nearest-rank percentile value as a float, or ``0.0`` if ``values`` is empty.
+    :raises ValueError: If ``percentile_rank`` is outside ``[0.0, 100.0]``.
+    """
+    if not 0.0 <= percentile_rank <= 100.0:
+        raise ValueError(f"percentile_rank must be in [0.0, 100.0] (got {percentile_rank}).")
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    # Nearest-rank index floors (p/100)*(n-1) so thresholds always match an observed value without interpolation.
+    return float(ordered[int((percentile_rank / 100.0) * (len(ordered) - 1))])

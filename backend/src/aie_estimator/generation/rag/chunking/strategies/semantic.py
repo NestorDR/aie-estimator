@@ -16,7 +16,7 @@ from typing import Final
 # --- App modules ---
 from aie_estimator.domain.schemas.embeddings import Chunk, ChunkingResult, HistoricalBudget
 from aie_estimator.foundation.llm.pricing import estimate_cost
-from aie_estimator.generation.rag.analysis.similarity import cosine_similarity
+from aie_estimator.generation.rag.analysis.similarity import cosine_similarity, percentile
 from aie_estimator.generation.rag.chunking.helpers import finalize_chunking_result, serialize_budget
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.embedding.tokenizer import count_tokens
@@ -35,19 +35,6 @@ def _split_sentences(text: str) -> list[str]:
     :return: Ordered list of stripped non-empty sentences.
     """
     return [segment.strip() for segment in _SENTENCE_SPLIT_RE.split(text) if segment.strip()]
-
-
-def _percentile(values: list[float], percentile: float) -> float:
-    """
-    Compute the nearest-rank percentile of a non-empty numeric list.
-
-    :param values: Non-empty list of distance values.
-    :param percentile: Target percentile in ``[0.0, 100.0]``.
-
-    :return: Nearest-rank percentile threshold.
-    """
-    ordered = sorted(values)
-    return ordered[int((percentile / 100.0) * (len(ordered) - 1))]
 
 
 class SemanticChunker:
@@ -105,7 +92,7 @@ class SemanticChunker:
                     1.0 - cosine_similarity(vectors[i], vectors[i + 1])
                     for i in range(len(vectors) - 1)
                 ]
-                threshold = _percentile(distances, self._breakpoint_percentile)
+                threshold = percentile(distances, self._breakpoint_percentile)
 
                 # Each completed sentence group in `groups` becomes one Chunk.
                 groups = []
