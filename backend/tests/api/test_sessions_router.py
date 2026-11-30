@@ -132,19 +132,19 @@ def test_estimate_in_session_multipart_with_attachment_returns_200(
     updated_meta = ProjectMetadata(project_name="MyProject", mentioned_technologies=["FastAPI", "PostgreSQL"])
 
     with (
-        patch("aie_estimator.domain.estimations_service.sanitize_input", new_callable=AsyncMock) as mock_check_input,
+        patch("aie_estimator.domain.session_turns_service.sanitize_input", new_callable=AsyncMock) as mock_check_input,
         patch(
-            "aie_estimator.domain.estimations_service.sanitize_attachment_input",
+            "aie_estimator.domain.session_turns_service.sanitize_attachment_input",
             new_callable=AsyncMock,
             side_effect=lambda text, **_kwargs: text,
         ) as mock_check_attachment,
         patch(
-            "aie_estimator.domain.estimations_service.call_llm",
+            "aie_estimator.domain.llm_dispatch.call_llm",
             new_callable=AsyncMock,
             return_value=make_estimation_result(),
         ) as mock_call_llm,
         patch(
-            "aie_estimator.domain.estimations_service.update_metadata",
+            "aie_estimator.domain.session_turns_service.update_metadata",
             new_callable=AsyncMock,
             return_value=MetadataExtractionOutcome(metadata=updated_meta),
         ),
@@ -307,9 +307,9 @@ def test_estimate_in_session_llm_provider_error_returns_500(client: TestClient) 
     session = store.get_or_404(session_id)
 
     with (
-        patch("aie_estimator.domain.estimations_service.sanitize_input", new_callable=AsyncMock),
+        patch("aie_estimator.domain.session_turns_service.sanitize_input", new_callable=AsyncMock),
         patch(
-            "aie_estimator.domain.estimations_service.call_llm",
+            "aie_estimator.domain.llm_dispatch.call_llm",
             new_callable=AsyncMock,
             side_effect=LLMProviderError("litellm", "All model deployments failed"),
         ),
@@ -372,14 +372,14 @@ def test_estimate_in_session_native_omitted_model_defaults_to_native_model(
     """
     session_id = client.post("/api/v1/sessions").json()["session_id"]
     with (
-        patch("aie_estimator.domain.estimations_service.sanitize_input", new_callable=AsyncMock),
+        patch("aie_estimator.domain.session_turns_service.sanitize_input", new_callable=AsyncMock),
         patch(
-            "aie_estimator.domain.estimations_service.call_llm",
+            "aie_estimator.domain.llm_dispatch.call_llm",
             new_callable=AsyncMock,
             return_value=make_estimation_result(model=DEFAULT_GPT_LLM, provider="openai"),
         ) as mock_call_llm,
         patch(
-            "aie_estimator.domain.estimations_service.update_metadata",
+            "aie_estimator.domain.session_turns_service.update_metadata",
             new_callable=AsyncMock,
             return_value=MetadataExtractionOutcome(metadata=ProjectMetadata()),
         ),

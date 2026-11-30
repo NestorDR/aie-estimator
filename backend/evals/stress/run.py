@@ -12,6 +12,7 @@ Markdown summary and curve tables from the CSV.
 # --- Python Standard Library ---
 import argparse
 import asyncio
+from contextlib import nullcontext
 import csv
 from dataclasses import dataclass
 import math
@@ -20,13 +21,13 @@ from statistics import median
 import sys
 import time
 from typing import Any, Final
+from unittest.mock import patch
 
 # --- Third Party Libraries ---
 import httpx
 import structlog
 
 # --- App modules ---
-from aie_estimator.dependencies import get_estimation_service
 from aie_estimator.schemas.estimations import (
     DetailLevel,
     OutputFormat,
@@ -129,6 +130,8 @@ class _DryRunEstimationService:
         opts: Any = None,
         caller_tier: Tier | None = None,
         tier_override: Tier | None = None,
+        compression_policy: Any = None,
+        moderation_client: Any = None,
     ) -> dict[str, Any]:
         """
         Simulate a conversational estimation turn and populate ``session.last_turn_observed``.
@@ -142,10 +145,12 @@ class _DryRunEstimationService:
         :param opts: Optional generation options carrying ``model``.
         :param caller_tier: Unused in dry-run.
         :param tier_override: Unused in dry-run.
+        :param compression_policy: Unused in dry-run.
+        :param moderation_client: Unused in dry-run.
 
         :return: Valid ``EstimationResponse`` payload dictionary.
         """
-        del project_type, detail_level, output_format, caller_tier, tier_override
+        del project_type, detail_level, output_format, caller_tier, tier_override, compression_policy, moderation_client
         attach_bytes = sum(len(content) for _, content in (attachments or ()))
         attach_chars = attach_bytes // 2
         session.turn_index += 1
@@ -303,25 +308,19 @@ def _open_client(
     *,
     http_base_url: str | None,
     timeout_seconds: float,
-    dry_run: bool,
 ) -> httpx.AsyncClient:
     """
     Create an ``httpx.AsyncClient`` for either live HTTP or in-process ASGI execution.
 
     :param http_base_url: Optional live server base URL.
     :param timeout_seconds: Request timeout in seconds.
-    :param dry_run: When ``True``, overrides ``get_estimation_service`` with a deterministic mock.
 
     :return: Configured ``httpx.AsyncClient`` instance.
     """
     if http_base_url:
         return httpx.AsyncClient(base_url=http_base_url.rstrip("/"), timeout=timeout_seconds)
 
-    app = create_app()
-    if dry_run:
-        mock_service = _DryRunEstimationService()
-        app.dependency_overrides[get_estimation_service] = lambda: mock_service
-    transport = httpx.ASGITransport(app=app)
+    transport = httpx.ASGITransport(app=create_app())
     return httpx.AsyncClient(transport=transport, base_url=_DEFAULT_INPROCESS_URL, timeout=timeout_seconds)
 
 
@@ -626,11 +625,20 @@ async def run_stress(args: argparse.Namespace) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     log.info("stress_run_started", units=len(units), model=args.model, dry_run=args.dry_run, target=args.http or "inprocess")
 
+    # Patch the session runner directly for in-process --dry-run without adding a DI wrapper to production code.
+    dry_run_ctx = (
+        patch(
+            "aie_estimator.api.sessions_router.run_session_estimation",
+            new=_DryRunEstimationService().generate_session_estimation,
+        )
+        if args.dry_run and not args.http
+        else nullcontext()
+    )
     total_rows = 0
-    with args.output.open("w", encoding="utf-8", newline="") as fh:
+    with args.output.open("w", encoding="utf-8", newline="") as fh, dry_run_ctx:
         writer = csv.DictWriter(fh, fieldnames=_CSV_COLUMNS)
         writer.writeheader()
-        async with _open_client(http_base_url=args.http, timeout_seconds=args.timeout, dry_run=args.dry_run) as client:
+        async with _open_client(http_base_url=args.http, timeout_seconds=args.timeout) as client:
             for unit in units:
                 rows_written = await _run_one_unit(client, unit, args.model, latency_metric, cost_metric, writer)
                 total_rows += rows_written

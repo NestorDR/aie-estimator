@@ -1,4 +1,4 @@
-# src/aie_estimator/generation/agentic/critic_service.py
+# src/aie_estimator/generation/agentic/critic.py
 
 # --- Python Standard Library ---
 from dataclasses import dataclass

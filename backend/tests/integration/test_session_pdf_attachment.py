@@ -54,7 +54,7 @@ async def test_pdf_attachment_enriches_prompt_and_influences_estimate(
     with (
         patch("aie_estimator.foundation.guardrails.input._check_moderation", new_callable=AsyncMock),
         patch(
-            "aie_estimator.domain.estimations_service.call_llm",
+            "aie_estimator.domain.llm_dispatch.call_llm",
             new_callable=AsyncMock,
             return_value=pdf_result,
         ) as mock_estimation_llm,

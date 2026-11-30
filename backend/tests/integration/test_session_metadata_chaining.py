@@ -51,7 +51,7 @@ async def test_two_turn_session_metadata_chaining_for_myproject(
     with (
         patch("aie_estimator.foundation.guardrails.input._check_moderation", new_callable=AsyncMock),
         patch(
-            "aie_estimator.domain.estimations_service.call_llm",
+            "aie_estimator.domain.llm_dispatch.call_llm",
             new_callable=AsyncMock,
             side_effect=[make_estimation_result(), make_estimation_result()],
         ) as mock_estimation_llm,

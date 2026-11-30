@@ -74,9 +74,9 @@ def test_estimate_in_session_acb_returns_200_with_boss_trace(client: TestClient)
     )
 
     with (
-        patch("aie_estimator.domain.estimations_service.call_llm", new=actor_mock),
-        patch("aie_estimator.generation.agentic.critic_service.call_llm", new=critic_mock),
-        patch("aie_estimator.domain.estimations_service.update_metadata", new=metadata_mock),
+        patch("aie_estimator.domain.llm_dispatch.call_llm", new=actor_mock),
+        patch("aie_estimator.generation.agentic.critic.call_llm", new=critic_mock),
+        patch("aie_estimator.domain.session_turns_service.update_metadata", new=metadata_mock),
     ):
         response = client.post(
             f"/api/v1/sessions/{session_id}/estimate-acb",

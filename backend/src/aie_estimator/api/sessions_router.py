@@ -6,22 +6,32 @@ from typing import Annotated, Final
 # --- Third Party Libraries ---
 from fastapi import APIRouter, Depends, File, Form, UploadFile, status
 from fastapi.exceptions import RequestValidationError
+from openai import AsyncOpenAI
 from pydantic import StringConstraints
 import structlog
 
 # --- App modules ---
+from aie_estimator.dependencies import (
+    get_boss,
+    get_caller_tier,
+    get_compression_policy,
+    get_critic,
+    get_moderation_client,
+    get_session_store,
+)
+from aie_estimator.domain.acb_orchestrator_service import run_session_estimation_acb
+from aie_estimator.domain.session_turns_service import run_session_estimation
 from aie_estimator.foundation.attachments.extractor import validate_attachment_count
-from aie_estimator.dependencies import get_boss, get_caller_tier, get_critic, get_estimation_service, get_session_store
+from aie_estimator.foundation.llm import GenerationOptions
+from aie_estimator.generation.agentic.boss import Boss
+from aie_estimator.generation.agentic.critic import Critic
+from aie_estimator.generation.conversation.compression.policy import CompressionPolicy
+from aie_estimator.generation.conversation.store import SessionStore
+from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.model_catalog import ProviderMode, resolve_engine_model
 from aie_estimator.schemas.acb import ACBResponse
 from aie_estimator.schemas.estimations import DetailLevel, EstimationResponse, OutputFormat, ProjectType
 from aie_estimator.schemas.sessions import CreateSessionResponse, SessionInfoResponse
-from aie_estimator.generation.agentic.boss_service import Boss
-from aie_estimator.generation.agentic.critic_service import Critic
-from aie_estimator.domain.estimations_service import EstimationService
-from aie_estimator.foundation.llm import GenerationOptions
-from aie_estimator.generation.conversation.store import SessionStore
-from aie_estimator.generation.conversation.tier_resolver import Tier
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 
@@ -115,7 +125,8 @@ async def estimate_in_session(
         attachments: Annotated[list[UploadFile] | None, File()] = None,
         caller_tier: Tier | None = Depends(get_caller_tier),
         store: SessionStore = Depends(get_session_store),
-        service: EstimationService = Depends(get_estimation_service),
+        compression_policy: CompressionPolicy = Depends(get_compression_policy),
+        moderation_client: AsyncOpenAI | None = Depends(get_moderation_client),
 ) -> EstimationResponse:
     """
     Execute a multi-turn software project estimation turn within an existing session.
@@ -131,7 +142,8 @@ async def estimate_in_session(
     :param attachments: Optional list of uploaded specification files (up to 5 files).
     :param caller_tier: Optional trusted stakeholder tier parsed from HTTP headers.
     :param store: Injected ``SessionStore`` singleton.
-    :param service: Injected ``EstimationService`` orchestrator.
+    :param compression_policy: Injected ``CompressionPolicy`` orchestrator.
+    :param moderation_client: Optional ``AsyncOpenAI`` client for moderation guardrails.
 
     :return: Generated estimation payload with tier, prompt version, and telemetry metadata.
     """
@@ -149,16 +161,18 @@ async def estimate_in_session(
         attachment_count=len(raw_attachments),
     )
 
-    result = await service.generate_session_estimation(
+    result = await run_session_estimation(
         session=session,
         transcript=transcript,
         project_type=project_type,
         detail_level=detail_level,
         output_format=output_format,
+        compression_policy=compression_policy,
         opts=GenerationOptions(model=resolved_model, engine=engine),
         attachments=raw_attachments,
         caller_tier=caller_tier,
         tier_override=tier,
+        moderation_client=moderation_client,
     )
 
     return EstimationResponse.model_validate(result)
@@ -218,7 +232,8 @@ async def estimate_in_session_acb(
         attachments: Annotated[list[UploadFile] | None, File()] = None,
         caller_tier: Tier | None = Depends(get_caller_tier),
         store: SessionStore = Depends(get_session_store),
-        service: EstimationService = Depends(get_estimation_service),
+        compression_policy: CompressionPolicy = Depends(get_compression_policy),
+        moderation_client: AsyncOpenAI | None = Depends(get_moderation_client),
         critic: Critic = Depends(get_critic),
         boss: Boss = Depends(get_boss),
 ) -> ACBResponse:
@@ -236,7 +251,8 @@ async def estimate_in_session_acb(
     :param attachments: Optional list of uploaded specification files (up to 5 files).
     :param caller_tier: Optional trusted stakeholder tier parsed from HTTP headers.
     :param store: Injected ``SessionStore`` singleton.
-    :param service: Injected ``EstimationService`` orchestrator.
+    :param compression_policy: Injected ``CompressionPolicy`` orchestrator.
+    :param moderation_client: Optional ``AsyncOpenAI`` client for moderation guardrails.
     :param critic: Injected ``Critic`` service.
     :param boss: Injected ``Boss`` orchestrator.
 
@@ -256,18 +272,20 @@ async def estimate_in_session_acb(
         attachment_count=len(raw_attachments),
     )
 
-    result = await service.generate_session_estimation_acb(
+    result = await run_session_estimation_acb(
         session=session,
         transcript=transcript,
         project_type=project_type,
         detail_level=detail_level,
         output_format=output_format,
+        compression_policy=compression_policy,
         opts=GenerationOptions(model=resolved_model, engine=engine),
         attachments=raw_attachments,
         caller_tier=caller_tier,
         tier_override=tier,
         critic=critic,
         boss=boss,
+        moderation_client=moderation_client,
     )
 
     return ACBResponse.model_validate(result)

@@ -1,4 +1,4 @@
-# src/aie_estimator/generation/agentic/boss_service.py
+# src/aie_estimator/generation/agentic/boss.py
 
 # --- Python Standard Library ---
 from collections.abc import Awaitable, Callable

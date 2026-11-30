@@ -23,14 +23,14 @@ from aie_estimator.ingestion.pii.pseudonymizer import ConsistentPseudonymizer, r
 from aie_estimator.foundation.persistence.repositories.jobs import JobsRepository
 from aie_estimator.foundation.persistence.repositories.mappings import MappingsRepository
 from aie_estimator.foundation.persistence.repositories.quarantine import QuarantinedRecordsRepository
-from aie_estimator.generation.agentic.boss_service import Boss
+from aie_estimator.generation.agentic.boss import Boss
 from aie_estimator.generation.cag import (
     EstimationExactCache,
     EstimationSemanticCache,
     get_exact_cache as _get_exact_cache,
     get_semantic_cache as _get_semantic_cache,
 )
-from aie_estimator.generation.agentic.critic_service import Critic
+from aie_estimator.generation.agentic.critic import Critic
 from aie_estimator.domain.estimations_service import EstimationService
 from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.generation.conversation.compression.policy import CompressionPolicy
@@ -192,18 +192,16 @@ def get_compression_policy(settings: Settings = Depends(get_settings)) -> Compre
 
 
 def get_estimation_service(
-        exact_cache: EstimationExactCache | None = Depends(get_exact_cache),
-        semantic_cache: EstimationSemanticCache | None = Depends(get_semantic_cache),
-        moderation_client: AsyncOpenAI | None = Depends(get_moderation_client),
-        compression_policy: CompressionPolicy = Depends(get_compression_policy),
+    exact_cache: EstimationExactCache | None = Depends(get_exact_cache),
+    semantic_cache: EstimationSemanticCache | None = Depends(get_semantic_cache),
+    moderation_client: AsyncOpenAI | None = Depends(get_moderation_client),
 ) -> EstimationService:
     """
-    Compose the primary EstimationService instance with its caching, moderation, and compression collaborators.
+    Compose the transactional EstimationService instance with its caching and moderation collaborators.
 
     :param exact_cache: Resolved Tier 1 exact-match hash cache.
     :param semantic_cache: Optional Tier 2 vector similarity cache.
     :param moderation_client: Optional AsyncOpenAI client for content moderation.
-    :param compression_policy: Hybrid history compression policy for conversational turns.
 
     :return: Fully wired EstimationService instance.
     """
@@ -211,7 +209,6 @@ def get_estimation_service(
         exact_cache=exact_cache,
         semantic_cache=semantic_cache,
         moderation_client=moderation_client,
-        compression_policy=compression_policy,
     )
 
 

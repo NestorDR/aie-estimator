@@ -1,12 +1,14 @@
-# tests/generation/agentic/test_critic_boss_services.py
+# tests/generation/agentic/test_boss.py
+"""Unit tests for the deterministic Actor-Critic-Boss Boss orchestrator."""
 
 # --- Python Standard Library ---
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 # --- Third Party Libraries ---
 import pytest
 
 # --- App modules ---
+from aie_estimator.generation.agentic.boss import Boss
 from aie_estimator.schemas.acb import CriticFeedback, CriticIssue
 from aie_estimator.schemas.estimations import (
     LOW_CONFIDENCE_THRESHOLD,
@@ -14,15 +16,16 @@ from aie_estimator.schemas.estimations import (
     DeveloperEstimation,
     HoursRange,
 )
-from aie_estimator.generation.agentic.boss_service import Boss
-from aie_estimator.generation.agentic.critic_service import Critic
-from aie_estimator.generation.conversation.models import ProjectMetadata
-from aie_estimator.generation.conversation.tier_resolver import Tier
-from aie_estimator.utils.constants import DEFAULT_FAST_PROFILE
 
 
 def _sample_developer_estimate(confidence_pct: int = 80) -> DeveloperEstimation:
-    """Build a minimal valid DeveloperEstimation for Critic and Boss tests."""
+    """
+    Build a minimal valid DeveloperEstimation for Boss tests.
+
+    :param confidence_pct: Confidence percentage assigned to the sample estimate.
+
+    :return: Validated ``DeveloperEstimation`` instance.
+    """
     return DeveloperEstimation(
         summary="Initial developer estimate covering API and database.",
         confidence_pct=confidence_pct,
@@ -32,7 +35,13 @@ def _sample_developer_estimate(confidence_pct: int = 80) -> DeveloperEstimation:
 
 
 def _blocking_feedback(verdict: str = "needs_iteration") -> CriticFeedback:
-    """Build a CriticFeedback with one major defect."""
+    """
+    Build a CriticFeedback with one major defect.
+
+    :param verdict: Critic verdict string (e.g., ``"needs_iteration"`` or ``"reject"``).
+
+    :return: Validated ``CriticFeedback`` instance.
+    """
     return CriticFeedback(
         verdict=verdict,  # type: ignore[arg-type]
         issues=[
@@ -46,63 +55,6 @@ def _blocking_feedback(verdict: str = "needs_iteration") -> CriticFeedback:
         ],
         confidence_in_review=85,
     )
-
-
-@pytest.mark.anyio
-async def test_critic_review_returns_structured_feedback_and_telemetry() -> None:
-    """
-    GIVEN call_llm returning a valid CriticFeedback and usage metadata
-    WHEN Critic.review is awaited
-    THEN it returns CriticOutcome with parsed feedback, tokens, and cost_usd.
-    """
-    expected = _blocking_feedback()
-    mock_call = AsyncMock(
-        return_value={
-            "result": expected,
-            "model": DEFAULT_FAST_PROFILE,
-            "provider": "litellm",
-            "cost_usd": 0.0012,
-            "usage": {"input_tokens": 120, "output_tokens": 60, "total_tokens": 180},
-        }
-    )
-
-    with patch("aie_estimator.generation.agentic.critic_service.call_llm", new=mock_call):
-        critic = Critic(model=DEFAULT_FAST_PROFILE)
-        outcome = await critic.review(
-            transcript="Build a secure SaaS API with OAuth2.",
-            metadata=ProjectMetadata(project_name="SaaS API"),
-            tier=Tier.DEVELOPER,
-            result=_sample_developer_estimate(),
-        )
-
-    assert outcome.feedback.verdict == "needs_iteration"
-    assert outcome.input_tokens == 120
-    assert outcome.output_tokens == 60
-    assert outcome.cost_usd == pytest.approx(0.0012)
-
-
-@pytest.mark.anyio
-async def test_critic_review_degrades_gracefully_on_provider_error() -> None:
-    """
-    GIVEN call_llm raising a RuntimeError
-    WHEN Critic.review is awaited
-    THEN it degrades gracefully to accept with confidence_in_review=0.
-    """
-    with patch(
-        "aie_estimator.generation.agentic.critic_service.call_llm",
-        new=AsyncMock(side_effect=RuntimeError("Upstream timeout")),
-    ):
-        critic = Critic(model=DEFAULT_FAST_PROFILE)
-        outcome = await critic.review(
-            transcript="Build a secure SaaS API with OAuth2.",
-            metadata=ProjectMetadata(),
-            tier=Tier.DEVELOPER,
-            result=_sample_developer_estimate(),
-        )
-
-    assert outcome.feedback.verdict == "accept"
-    assert outcome.feedback.issues == []
-    assert outcome.feedback.confidence_in_review == 0
 
 
 @pytest.mark.anyio
@@ -162,6 +114,7 @@ async def test_boss_iterates_with_feedback_then_accepts() -> None:
         (["reject"], 1),
         (["needs_iteration", "needs_iteration"], 2),
     ],
+    ids=["immediate_reject", "budget_exhausted"],
 )
 async def test_boss_synthesizes_fallback_on_reject_or_budget_exhaustion(
     verdicts: list[str],
@@ -171,6 +124,9 @@ async def test_boss_synthesizes_fallback_on_reject_or_budget_exhaustion(
     GIVEN Critic rejecting immediately or exhausting max_iterations=2
     WHEN Boss.run executes
     THEN Boss returns final_decision='synthesize', prepends caveats, and floors confidence at 30.
+
+    :param verdicts: Sequence of Critic verdict strings returned across rounds.
+    :param expected_runs: Expected number of Boss iterations executed before synthesis.
     """
     draft = _sample_developer_estimate(confidence_pct=40)
     actor = AsyncMock(return_value=draft)
@@ -183,4 +139,3 @@ async def test_boss_synthesizes_fallback_on_reject_or_budget_exhaustion(
     assert "Open caveats from independent review" in result.summary
     assert "missing_component" in result.summary
     assert result.confidence_pct == LOW_CONFIDENCE_THRESHOLD
-    assert result.confidence_pct >= LOW_CONFIDENCE_THRESHOLD

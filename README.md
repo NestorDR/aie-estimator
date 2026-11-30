@@ -12,7 +12,7 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 
 ## Architecture
 
-- **Domain** ([`backend/src/aie_estimator/domain/`](backend/src/aie_estimator/domain/)): Core estimation orchestration (`estimations_service.py`, `exceptions.py`).
+- **Domain** ([`backend/src/aie_estimator/domain/`](backend/src/aie_estimator/domain/)): Core estimation facade (`estimations_service.py`), LLM dispatch (`llm_dispatch.py`), session turns (`session_turns_service.py`), ACB orchestration (`acb_orchestrator_service.py`), and exceptions (`exceptions.py`).
 - **Schemas** ([`backend/src/aie_estimator/schemas/`](backend/src/aie_estimator/schemas/)): Shared Pydantic v2 data contracts (`estimations.py`, `acb.py`, `sessions.py`, `ingestion.py`, `embeddings.py`) used across all layers.
 - **Foundation** ([`backend/src/aie_estimator/foundation/`](backend/src/aie_estimator/foundation/)): Shared infrastructure—attachments (`attachments/`), guardrails (`guardrails/`), multi-provider LLM dispatch (`llm/`), PostgreSQL persistence (`persistence/`), and versioned Jinja2 templates (`prompts/`).
 - **Generation** ([`backend/src/aie_estimator/generation/`](backend/src/aie_estimator/generation/)): Actor-Critic-Boss orchestration (`agentic/`), two-tier Redis caching (`cag/`), conversational session state (`conversation/`), and RAG chunking & async embeddings (`rag/`).
