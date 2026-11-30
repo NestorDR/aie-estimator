@@ -1,4 +1,4 @@
-# tests/generation/rag/chunking/test_structural.py
+# tests/generation/rag/chunking/test_structural_chunker.py
 """
 Offline unit tests for ``Chunker`` protocol compliance and ``JSONStructuralChunker``.
 

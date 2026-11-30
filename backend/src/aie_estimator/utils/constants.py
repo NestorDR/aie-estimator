@@ -57,6 +57,12 @@ DEFAULT_SESSION_TTL_SECONDS: Final[int] = SECONDS_PER_DAY
 # Disguised null strings normalized to missing values across tabular and text cleaners
 NULL_PLACEHOLDERS: Final[frozenset[str]] = frozenset({"tbd", "n/a", "na", "", "null", "none", "-"})
 
+# Timestamped speaker-turn header (`[HH:MM:SS] Speaker Name: text`) and blank-line block separator for transcripts.
+TRANSCRIPT_TURN_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\[(?P<ts>\d{1,2}:\d{2}(?::\d{2})?)\]\s*(?P<speaker>[^:]+?):\s*(?P<text>.*)$",
+)
+BLANK_LINE_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"\n\s*\n")
+
 # endregion
 
 # region PII Patterns

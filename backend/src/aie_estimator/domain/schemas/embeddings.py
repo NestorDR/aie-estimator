@@ -160,3 +160,23 @@ class EmbeddingIngestResponse(BaseModel):
 
     chunks: list[EmbeddedChunk]
     stats: EmbeddingIngestStats
+
+
+class TranscriptMetadata(BaseModel):
+    """Meeting-level context attached to a pseudonymized transcript document."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    meeting_date: str = Field(min_length=1, description="ISO-8601 meeting date, e.g. '2025-01-15'.")
+    sector: Sector | None = Field(default=None, description="Optional client business sector.")
+    phase: str = Field(default="discovery", min_length=1, description="Project lifecycle phase, e.g. 'discovery'.")
+
+
+class TranscriptDocument(BaseModel):
+    """Pseudonymized plain-text meeting transcript consumed by ``TopicSegmentationChunker``."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    meeting_id: str = Field(min_length=1, description="Stable meeting identifier, e.g. 'MTG-2025-01-15'.")
+    raw_text: str = Field(min_length=1, description="Pseudonymized plain-text meeting transcript.")
+    metadata: TranscriptMetadata

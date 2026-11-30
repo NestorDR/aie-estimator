@@ -141,7 +141,7 @@ class SemanticChunker:
 
         return finalize_chunking_result(
             strategy=self.strategy_name,
-            budgets_count=len(budgets),
+            items_count=len(budgets),
             chunks=chunks,
             started_at=started_at,
             extra_api_calls=extra_api_calls,

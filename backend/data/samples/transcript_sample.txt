@@ -1,0 +1,16 @@
+[09:00:05] Consultant: Good morning everyone. Let us start with identity and access requirements for the customer portal.
+[09:00:38] Client_CTO: We need OAuth 2.0 with short-lived JWT access tokens and refresh token rotation across web and mobile.
+[09:01:15] Client_Lead: Enterprise tenants also require SAML 2.0 single sign-on so their IT teams can enforce MFA policies centrally.
+[09:01:52] Consultant: Understood. Should mobile clients use PKCE with a 15-minute access token lifetime?
+[09:02:20] Client_CTO: Yes, PKCE is mandatory for mobile and 15 minutes works well with silent refresh.
+[09:03:05] Client_Lead: Switching topics to data architecture: we want PostgreSQL 17 with pgvector for storing historical project embeddings.
+[09:03:44] Consultant: Are we indexing 1536-dimensional OpenAI embeddings with HNSW or IVFFlat?
+[09:04:18] Client_Lead: HNSW with cosine distance operators, plus JSONB metadata columns for sector, year, and technology filtering.
+[09:04:55] Consultant: We should also enforce transactional document ingestion so duplicate uploads return a conflict error instead of creating orphan chunks.
+[09:05:30] Client_CTO: Agreed. Moving on to compliance: all meeting transcripts and budgets must go through PII pseudonymization before indexing.
+[09:06:10] Consultant: Correct. Names, emails, and client codes are replaced consistently with salted HMAC mappings so GDPR erasure only touches the mapping table.
+[09:06:48] Client_Lead: Do we need audit logs for every ingestion run and quarantined record?
+[09:07:20] Consultant: Yes, structured audit events and PostgreSQL job records track processed, quarantined, and skipped items per run.
+[09:08:02] Client_CTO: Finally, let us align on delivery timeline and budget expectations for phase one.
+[09:08:35] Consultant: Phase one covers authentication, pgvector storage, and search endpoints over a six-week sprint schedule.
+[09:09:12] Client_Lead: That fits our Q2 launch window as long as integration testing completes in week five.

@@ -79,12 +79,9 @@ class Settings(BaseSettings):
     propositional_chunker_model: str = DEFAULT_FAST_PROFILE
     contextual_chunker_model: str = "claude-haiku-5-5"
     chunking_llm_max_concurrency: int = Field(default=5, gt=0)
-
-    # Chunking strategy settings (RAG pipeline)
-    semantic_breakpoint_percentile: float = Field(default=95.0, ge=0.0, le=100.0)
-    propositional_chunker_model: str = DEFAULT_FAST_PROFILE
-    contextual_chunker_model: str = "claude-haiku-5-5"
-    chunking_llm_max_concurrency: int = Field(default=5, gt=0)
+    
+    # Transcript chunking settings (TopicSegmentationChunker)
+    transcript_similarity_threshold: float = Field(default=0.55, ge=-1.0, le=1.0)
 
     # Cache settings
     redis_host: str = "localhost"

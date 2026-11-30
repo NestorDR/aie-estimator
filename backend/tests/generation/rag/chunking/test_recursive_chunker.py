@@ -1,4 +1,4 @@
-# tests/generation/rag/chunking/test_recursive.py
+# tests/generation/rag/chunking/test_recursive_chunker.py
 """
 Offline unit tests for ``RecursiveChunker``.
 

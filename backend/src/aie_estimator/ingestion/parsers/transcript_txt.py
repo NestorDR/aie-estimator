@@ -19,21 +19,15 @@ The two paths produce the same ``Document`` shape; only the granularity and
 
 # --- Python Standard Library ---
 from collections.abc import Iterable
-import re
 from typing import ClassVar, Final
 
 # --- App modules ---
 from aie_estimator.ingestion.documents.models import Document, DocumentMetadata
 from aie_estimator.ingestion.loaders.filesystem import LoadedBlob
 from aie_estimator.ingestion.parsers.protocol import ParseContext
+from aie_estimator.utils.constants import BLANK_LINE_SPLIT_RE, TRANSCRIPT_TURN_RE
 
 _MIN_TAGGED_LINES: Final[int] = 3
-# Example: [10:30:00] Speaker Name: text...
-_TURN_RE: Final[re.Pattern[str]] = re.compile(
-    r"^\[(?P<ts>\d{1,2}:\d{2}(?::\d{2})?)\]\s*(?P<speaker>[^:]+?):\s*(?P<text>.*)$",
-)
-# Split on blank lines (one or more newlines with optional whitespace).
-_BLANK_LINE_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"\n\s*\n")
 
 
 class TranscriptTxtParser:
@@ -58,7 +52,7 @@ class TranscriptTxtParser:
 
     def _parse_tagged(self, text: str, blob: LoadedBlob, context: ParseContext) -> Iterable[Document]:
         for idx, line in enumerate(text.splitlines()):
-            match = _TURN_RE.match(line.strip())
+            match = TRANSCRIPT_TURN_RE.match(line.strip())
             if not match:
                 continue
             content = match.group("text").strip()
@@ -79,7 +73,7 @@ class TranscriptTxtParser:
             )
 
     def _parse_legacy(self, text: str, blob: LoadedBlob, context: ParseContext) -> Iterable[Document]:
-        blocks = [block.strip() for block in _BLANK_LINE_SPLIT_RE.split(text) if block.strip()]
+        blocks = [block.strip() for block in BLANK_LINE_SPLIT_RE.split(text) if block.strip()]
         for idx, block in enumerate(blocks):
             yield Document(
                 id=f"{context.source.name}:{blob.relative_path}:block-{idx:04d}",
@@ -103,7 +97,7 @@ def _has_speaker_tags(text: str) -> bool:
 
     :return: True if tagged speaker turns meet the detection threshold.
     """
-    return sum(1 for line in text.splitlines() if _TURN_RE.match(line.strip())) >= _MIN_TAGGED_LINES
+    return sum(1 for line in text.splitlines() if TRANSCRIPT_TURN_RE.match(line.strip())) >= _MIN_TAGGED_LINES
 
 
 def _build_metadata(blob: LoadedBlob, context: ParseContext, extra: dict[str, object]) -> DocumentMetadata:

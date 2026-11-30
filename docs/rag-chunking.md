@@ -14,8 +14,9 @@ The RAG chunking layer converts normalized component-based historical budgets in
    - [`SemanticChunker`](../backend/src/aie_estimator/generation/rag/chunking/strategies/semantic.py) (`strategy_name="semantic"`): Native async sentence splitting, batched `OpenAIEmbedder.embed_many()`, stdlib `cosine_similarity()`, and percentile breakpoint detection (`{budget_id}::sem{i}`).
    - [`PropositionalChunker`](../backend/src/aie_estimator/generation/rag/chunking/strategies/propositional.py) (`strategy_name="propositional"`): Bounded-concurrency (`asyncio.Semaphore`) structured proposition extraction via [`foundation/llm`](../backend/src/aie_estimator/foundation/llm/__init__.py) with per-component fallback (`{budget_id}::{component_id}::prop{j}`).
    - [`ContextualRetrievalChunker`](../backend/src/aie_estimator/generation/rag/chunking/strategies/contextual_retrieval.py) (`strategy_name="contextual_retrieval"`): Native `AsyncAnthropic` enrichment using ephemeral `cache_control` on `<document>{parent_doc}</document>`, first-component cache priming per budget, and cache-tier USD accounting via [`estimate_cached_cost()`](../backend/src/aie_estimator/foundation/llm/pricing.py).
-6. **Strategy Registry** ([`dependencies.py`](../backend/src/aie_estimator/dependencies.py)): `get_chunker_registry()` maps all six `ChunkingStrategy` names to `Chunker | None` (returning `None` when required provider credentials are unset); [`embeddings_router.py`](../backend/src/aie_estimator/api/embeddings_router.py) dispatches `POST /api/v1/embeddings/ingest` via `request.strategy` (default `"structural"`), returns HTTP `503` if `None`, and adds `ChunkingResult.extra_cost_usd` to `estimated_cost_usd`.
-7. **Curated Sample Dataset** ([`budgets_sample.json`](../backend/data/samples/budgets_sample.json)): 17 normalized `HistoricalBudget` records (60 components) kept separate from the Session 6 offline ingestion catalog (`backend/data/catalog/catalog.yaml`).
+6. **Transcript Topic Segmentation** ([`transcript.py`](../backend/src/aie_estimator/generation/rag/chunking/transcript.py)): Standalone async `TopicSegmentationChunker` (`strategy_name="topic_segmentation"`) consuming strict `TranscriptDocument` / `TranscriptMetadata` contracts. Parses `[HH:MM:SS] Speaker: text` turns (with untagged blank-line fallback), bypasses embedding calls when `< 3` utterances, detects topic shifts via `OpenAIEmbedder.embed_many()` + `cosine_similarity()` below `transcript_similarity_threshold` (`0.55`) with `min_chunk_tokens` (`50`) / `max_chunk_tokens` (`800`) guards, and emits `{meeting_id}::topic-{idx}` chunks with flat JSONB metadata (`chunk_type="transcript_topic"`).
+7. **Strategy Registry** ([`dependencies.py`](../backend/src/aie_estimator/dependencies.py)): `get_chunker_registry()` maps all six `ChunkingStrategy` names to `Chunker | None` (returning `None` when required provider credentials are unset); [`embeddings_router.py`](../backend/src/aie_estimator/api/embeddings_router.py) dispatches `POST /api/v1/embeddings/ingest` via `request.strategy` (default `"structural"`), returns HTTP `503` if `None`, and adds `ChunkingResult.extra_cost_usd` to `estimated_cost_usd`.
+8. **Curated Sample Datasets**: [`budgets_sample.json`](../backend/data/samples/budgets_sample.json) (17 normalized `HistoricalBudget` records, 60 components) and [`transcript_sample.txt`](../backend/data/samples/transcript_sample.txt) (PII-free multi-topic `[HH:MM:SS] Speaker: text` fixture), kept separate from the Session 6 offline ingestion catalog (`backend/data/catalog/catalog.yaml`).
 
 ---
 
@@ -37,13 +38,27 @@ structural_result = asyncio.run(JSONStructuralChunker().chunk(budgets))
 recursive_result = asyncio.run(RecursiveChunker().chunk(budgets))
 ```
 
+```python
+from pathlib import Path
+
+from aie_estimator.domain.schemas.embeddings import TranscriptDocument, TranscriptMetadata
+from aie_estimator.generation.rag.chunking.transcript import TopicSegmentationChunker
+
+doc = TranscriptDocument(
+    meeting_id="MTG-SAMPLE-01",
+    raw_text=Path("backend/data/samples/transcript_sample.txt").read_text(encoding="utf-8"),
+    metadata=TranscriptMetadata(meeting_date="2025-04-01", sector="finance", phase="discovery"),
+)
+transcript_result = asyncio.run(TopicSegmentationChunker(embedder=embedder).chunk([doc]))
+```
+
 ---
 
 ## Technical Considerations
 
-1. **Single-Schema RAG Boundary**: `generation/rag/` operates exclusively on `HistoricalBudget` (`components[]`). Session 6's `CleanedBudget` (`phases[]`) remains isolated inside [`ingestion/parsers/budget_json.py`](../backend/src/aie_estimator/ingestion/parsers/budget_json.py) so downstream chunking strategies and vector metadata filters avoid dual-schema branching and lossy field synthesis.
+1. **Single-Schema RAG Boundary**: `generation/rag/` operates exclusively on `HistoricalBudget` (`components[]`) and `TranscriptDocument` (`raw_text`). Session 6's `CleanedBudget` (`phases[]`) and per-turn `Document` records remain isolated inside [`ingestion/parsers/`](../backend/src/aie_estimator/ingestion/parsers/). `TopicSegmentationChunker` stays standalone outside `Chunker(Protocol)` and `POST /api/v1/embeddings/ingest` until Pre-Session 08 (`s08.0`) unifies multi-document persistence.
 2. **Concurrency-Safe Telemetry**: Returning an immutable `ChunkingResult` avoids mutable `self.last_extra_*` attributes that would race under concurrent FastAPI async requests.
-3. **Client-Name Omission**: `render_component_text()`, `serialize_budget()`, and `component_metadata()` intentionally exclude `client_metadata.name` so vector embeddings, filterable metadata payloads, and `budget_chunking_completed` logs do not leak client company names.
-4. **JSONB-Compatible Hierarchy Metadata**: `HierarchicalChunker` stores only flat JSON primitives (`level`, `parent_chunk_id`, `budget_id`, `client_sector`, `main_technology`, `year`, `complexity`, `estimated_hours`) in `Chunk.metadata` for direct PostgreSQL `JSONB` filtering in Session 8.
-5. **Structured Telemetry**: All chunkers emit `budget_chunking_completed` (`strategy`, `budgets`, `chunks`, `tokens`, `latency_ms`) via `finalize_chunking_result()`, aligning field names with `embedding_batch_completed` in [`OpenAIEmbedder`](../backend/src/aie_estimator/generation/rag/embedding/embedder.py). See [`docs/observability.md`](observability.md).
+3. **Client-Name & Speaker-PII Boundary**: `render_component_text()`, `serialize_budget()`, and `component_metadata()` intentionally exclude `client_metadata.name` so vector embeddings, filterable metadata payloads, and `budget_chunking_completed` logs do not leak client company names. `TopicSegmentationChunker` expects already-pseudonymized `raw_text` from `ingestion/pii/`, omits client names and `[Speakers: ...]` lists from embedded headers, and logs only aggregate counts via `transcript_chunking_completed`.
+4. **JSONB-Compatible Hierarchy Metadata**: `HierarchicalChunker` and `TopicSegmentationChunker` store only flat JSON primitives (`level`, `parent_chunk_id`, `budget_id`, `client_sector`, `main_technology`, `year`, `complexity`, `estimated_hours`, or `meeting_id`, `block_index`, `speakers`, `dominant_speaker`, `start_timestamp`, `end_timestamp`, `utterance_count`, `chunk_type`) in `Chunk.metadata` for direct PostgreSQL `JSONB` filtering in Session 8.
+5. **Structured Telemetry**: Budget chunkers emit `budget_chunking_completed` (`strategy`, `budgets`, `chunks`, `tokens`, `latency_ms`) and `TopicSegmentationChunker` emits `transcript_chunking_completed` (`strategy`, `transcripts`, `chunks`, `tokens`, `latency_ms`) via `finalize_chunking_result()`, aligning field names with `embedding_batch_completed` in [`OpenAIEmbedder`](../backend/src/aie_estimator/generation/rag/embedding/embedder.py). See [`docs/observability.md`](observability.md).
 6. **ADR — Late Chunking Deferred**: Late Chunking feeds an entire document through a long-context transformer first, extracts token-level hidden states prior to pooling, and pools token embeddings per chunk span. Our configured embedding provider (`OpenAI` `text-embedding-3-small` via `OpenAIEmbedder`) is a hosted API returning a single already-pooled `1536`-dim vector per input string and does not expose token-level hidden states. Adopting Late Chunking is deferred unless self-hosting a long-context token-pooled model (e.g., `jina-embeddings-v3`).

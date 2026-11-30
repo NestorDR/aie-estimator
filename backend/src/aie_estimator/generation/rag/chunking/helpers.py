@@ -104,21 +104,26 @@ def component_metadata(budget: HistoricalBudget, component: BudgetComponent) -> 
 
 def finalize_chunking_result(
     strategy: str,
-    budgets_count: int,
+    items_count: int,
     chunks: list[Chunk],
     started_at: float,
     extra_api_calls: int = 0,
     extra_cost_usd: float = 0.0,
+    *,
+    event_name: str = "budget_chunking_completed",
+    item_key: str = "budgets",
 ) -> ChunkingResult:
     """
-    Emit homogeneous ``budget_chunking_completed`` telemetry and build ``ChunkingResult``.
+    Emit homogeneous chunking telemetry and build ``ChunkingResult``.
 
     :param strategy: Strategy identifier recorded in the structured log event.
-    :param budgets_count: Number of input budgets processed.
+    :param items_count: Number of input documents/budgets processed.
     :param chunks: Ordered list of produced chunks.
     :param started_at: ``time.perf_counter()`` timestamp captured at chunking start.
     :param extra_api_calls: Auxiliary API calls executed during chunking.
     :param extra_cost_usd: Auxiliary API cost in USD incurred during chunking.
+    :param event_name: Structured log event name (defaults to ``budget_chunking_completed``).
+    :param item_key: Structured log field name for the processed item count.
 
     :return: Immutable ``ChunkingResult`` carrying chunks and telemetry.
     """
@@ -127,9 +132,9 @@ def finalize_chunking_result(
 
     # Log aggregate counters only (never raw chunk text or client names), matching embedding_batch_completed.
     log.info(
-        "budget_chunking_completed",
+        event_name,
         strategy=strategy,
-        budgets=budgets_count,
+        **{item_key: items_count},
         chunks=len(chunks),
         tokens=total_tokens,
         latency_ms=latency_ms,

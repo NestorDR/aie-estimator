@@ -1,4 +1,4 @@
-# tests/generation/rag/chunking/test_hierarchical.py
+# tests/generation/rag/chunking/test_hierarchical_chunker.py
 """
 Offline unit tests for ``HierarchicalChunker``.
 
