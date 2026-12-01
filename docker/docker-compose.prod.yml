@@ -78,9 +78,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-estimator}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-estimator}
       POSTGRES_DB: ${POSTGRES_DB:-estimator}
+      POSTGRES_PORT: 5432                     # Standard port 5432
     ports:
-      # Map the port only locally on the host/VM (not exposed publicly); override POSTGRES_HOST_PORT in .env.prod if 5432 is occupied.
-      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432" # Syntax: LOOPBACK_IP:${ENV_VAR_FOR_HOST_PORT:-DEFAULT_VALUE}:CONTAINER_PORT
+      # Map the port only locally on the host/VM (not exposed publicly); override POSTGRES_EXTERNAL_PORT in .env.prod if 5432 is occupied.
+      - "127.0.0.1:${POSTGRES_EXTERNAL_PORT:-5432}:5432"  # Syntax: LOOPBACK_IP:${ENV_VAR_FOR_EXTERNAL_PORT:-DEFAULT_VALUE}:CONTAINER_PORT
     volumes:
       # Bind Mount (https://docs.docker.com/engine/storage/bind-mounts/), a file or dir on the host machine is mounted
       # directly from the host into a container. Preferred over Named Volumes when accessing data from the host.
