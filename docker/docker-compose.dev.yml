@@ -58,7 +58,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   postgres:
-    image: pgvector/pgvector:pg17             # Precompiled pgvector extension (activated in Session 7 via migration)
+    image: pgvector/pgvector:pg17             # Precompiled pgvector extension
     container_name: estimator-postgres        # Fixed container name for the PostgreSQL persistence service
     restart: unless-stopped                   # Restart automatically unless explicitly stopped
     env_file:
