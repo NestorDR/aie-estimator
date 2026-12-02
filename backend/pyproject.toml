@@ -13,7 +13,7 @@ dependencies = [
     "faker>=40.63.0",
     "fastapi>=0.146.0",
     "httpx>=0.28.1",
-    # instructor: Wraps LiteLLM/OpenAI/Anthropic clients to return Pydantic-validated structured outputs, 
+    # instructor: Wraps LiteLLM/OpenAI/Anthropic clients to return Pydantic-validated structured outputs,
     # with automatic validation retries.
     "instructor>=1.17.0",
     "jinja2>=3.1.6",
@@ -33,6 +33,9 @@ dependencies = [
     # pandera: DataFrame schema validation for the budget cleaning pipeline (Session 6);
     # lazy mode collects every row failure so invalid records can be quarantined.
     "pandera>=0.36.0",
+    # pgvector: PostgreSQL extension for storing and querying vector embeddings.
+    "pgvector>=0.5.1",
+    # presidio-analyzer: Microsoft's open-source NLP framework for PII detection.
     "presidio-analyzer>=2.2.366",
     "psycopg[binary,pool]>=3.3.0",
     "pydantic-settings>=2.16.0",
