@@ -41,6 +41,16 @@
 }
 ```
 
+### Verification CLI ([`query_examples.py`](../backend/scripts/query_examples.py))
+
+Seed the 17-budget sample corpus idempotently (`409 Conflict` skipped) and run all five representative query categories against a running backend:
+
+```bash
+uv --directory backend run python scripts/query_examples.py --ingest --output output_examples_s08.txt
+```
+
+See [`backend/output_examples_s08.txt`](../backend/output_examples_s08.txt) for the captured Session 8 live sequential-scan baseline.
+
 ---
 
 ## Technical Considerations

@@ -21,6 +21,35 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 - **Configuration & Composition** ([`settings.py`](backend/src/aie_estimator/settings.py), [`dependencies/`](backend/src/aie_estimator/dependencies/__init__.py), [`server.py`](backend/src/aie_estimator/server.py)): `pydantic-settings` environment management, cached dependency injection factories, and FastAPI application factory (`create_app`).
 - **Streamlit UI** ([`backend/streamlit_app.py`](backend/streamlit_app.py)): Session-only conversational Streamlit chat UI with tier selector, opt-in ACB review + `BossTrace` viewer, multi-file upload, sidebar `ProjectMetadata` inspection, and telemetry viewer.
 
+### Retrieval-Augmented Generation (RAG) Workflow
+
+```mermaid
+flowchart TD
+    IngestClient(["Client / query_examples.py"]) -->|"POST /api/v1/embeddings/ingest"| IngestRouter["FastAPI Embeddings Router + DI"]
+    IngestRouter --> Ingestor["RagIngestor (Duplicate Pre-Check)"]
+    Ingestor -->|"Duplicate source_path"| Conflict(["409 Conflict (document_id)"])
+    Ingestor -->|"New document"| Chunker["Chunker Registry (6 Strategies)"]
+    Chunker --> EmbedBatch["OpenAIEmbedder.embed_many (1536d)"]
+    EmbedBatch --> AtomicWrite["VectorStoreRepository (Single TX: documents + chunks)"]
+    AtomicWrite --> PgVector[("PostgreSQL 17 + pgvector")]
+    AtomicWrite --> IngestDone(["200 OK (document_id, chunks_created)"])
+
+    SearchClient(["Client / query_examples.py"]) -->|"POST /api/v1/search"| SearchRouter["FastAPI Search Router + DI"]
+    SearchRouter --> Retriever["SemanticRetriever"]
+    Retriever --> EmbedQuery["OpenAIEmbedder.embed_one (1536d)"]
+    EmbedQuery --> CosineScan["VectorStoreRepository (ORDER BY embedding <=> query LIMIT k)"]
+    PgVector --> CosineScan
+    CosineScan --> SearchDone(["200 OK (Top-k SearchResult)"])
+```
+
+### Vector Store & Persistence Design Decisions
+
+- **Raw SQL (`psycopg_pool`) + Versioned `.sql` Migrations vs. SQLAlchemy + Alembic**: Databases are frequently shared across multiple services or codebases rather than owned exclusively by one ORM codebase. Avoiding SQLAlchemy removes a heavy abstraction layer and keeps raw PostgreSQL and `pgvector` DDL, operators, and execution plans directly visible for learning and tuning (see [PostgreSQL Persistence](docs/postgres-persistence.md)).
+- **Two Tables (`documents` + `chunks` with `ON DELETE CASCADE`) vs. One**: A single budget generates multiple chunks. Separating parent document metadata into `public.documents` (with `UNIQUE ix_documents_source_path`) eliminates metadata duplication across chunk rows, prevents update drift, enforces idempotent ingestion, and guarantees atomic cascade deletes via the foreign-key constraint.
+- **`metadata` `JSONB` (+ `GIN` Index) vs. Fixed Columns**: Stable relational attributes (`document_type`, `chunk_type`, timestamps) live in typed B-tree-indexed columns, while variable chunker-enriched attributes (`chunk_id`, `token_count`, `strategy`, scope/tags) live in `JSONB` so chunker evolution requires zero schema migrations. `ix_chunks_metadata_gin` accelerates containment and existence operators (`@>`, `?`, `?|`, `?&`, `@?`); text-extraction predicates (`metadata->>'key' = ...`) bypass `GIN` and require either `@>` or a targeted expression B-tree index.
+- **`cosine_distance` (`<=>`) vs. L2 (`<->`) and Negative Inner Product (`<#>`)**: Text embeddings encode semantic similarity in vector direction rather than magnitude (L2 is magnitude-sensitive and suited to spatial or sensor data). OpenAI `text-embedding-3-small` vectors are unit-normalized (`||v|| = 1`), so `<=>` and `<#>` yield identical ranking order; `<=>` is selected for standard RAG convention, safety if switching to unnormalized embedding models, and strict alignment with the `vector_cosine_ops` HNSW operator class (misaligned operators silently fall back to sequential scan without error).
+- **Deliberately Deferred Vector Indexes (HNSW / IVFFlat)**: Migration `0003` creates `0` vector indexes so `POST /api/v1/search` establishes an exact sequential-scan baseline over the sample corpus (see [output_examples_s08.txt](backend/output_examples_s08.txt)) before Session 8 Live benchmarks index impact with `EXPLAIN ANALYZE`.
+
 ### Context-Augmented Generation (CAG) Workflow
 
 ```mermaid
@@ -59,7 +88,7 @@ aie-estimator/
 │   ├── evals/                          # Golden Dataset and Family 1-3 LLM evaluation harness
 │   │   └── stress/                     # Synthetic 20-turn stress test scenarios and async runner for CAG
 │   │       └── REPORT.md               # Stress test results and metrics
-│   ├── scripts/                        # Standalone CLI utilities (compare.py, compare_chunkers.py)
+│   ├── scripts/                        # Standalone CLI utilities (compare.py, compare_chunkers.py, query_examples.py)
 │   ├── src/
 │   │   └── aie_estimator/
 │   │       ├── __init__.py
@@ -81,6 +110,7 @@ aie-estimator/
 │   │       └── utils/                  # Canonical time, model, and session constants
 │   ├── tests/                          # Unit and integration test suites
 │   ├── .dockerignore
+│   ├── output_examples_s08.txt         # Captured live Session 8 semantic search baseline across 5 query categories
 │   ├── pyproject.toml                  # Project metadata, dependencies, and tools config
 │   ├── README.md                       # Backend package setup and commands
 │   ├── streamlit_app.py                # Streamlit conversational estimation interface
@@ -203,7 +233,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [PostgreSQL Persistence](docs/postgres-persistence.md): Async `psycopg_pool` lifecycle with `pgvector` support, versioned `.sql` migrations, and relational/vector repositories.
 - [Prompt Engine](docs/prompt-engine.md): Versioned Jinja2 templates and decoupled prompt/API versioning.
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
-- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search`, cosine-distance (`<=>`) ranking, empty-corpus handling, and sanitized error/telemetry contracts.
+- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search`, cosine-distance (`<=>`) ranking, empty-corpus handling, [`query_examples.py`](backend/scripts/query_examples.py) verification CLI, and [live baseline output](backend/output_examples_s08.txt).
 - [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `TranscriptDocument` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`), embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`), transcript topic segmentation, [strategy comparison](backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md), and Late Chunking ADR.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.

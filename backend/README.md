@@ -37,6 +37,12 @@ auto\compare_texts.cmd --1st "Backend services" --2nd "API development"
 # Compare chunking strategies on sample budgets and transcripts
 auto\compare_chunkers.cmd --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
 # or: uv run python scripts/compare_chunkers.py --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
+
+# Run the 5 representative semantic search queries against POST /api/v1/search (optional --ingest seeds budgets_sample.json)
+auto\query_examples.cmd --ingest --output output_examples_s08.txt
+# or: uv run python scripts/query_examples.py --ingest --output output_examples_s08.txt
+# or inside production Docker container (read-only search against running backend):
+# docker compose --env-file backend/src/aie_estimator/.env.prod -f docker/docker-compose.prod.yml -p estimator-prod exec estimator python scripts/query_examples.py --base-url http://127.0.0.1:8000
 ```
 
 ## Code Quality & Tests
