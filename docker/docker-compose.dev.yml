@@ -1,6 +1,23 @@
 # docker/docker-compose.dev.yml
 
 services:
+  # --- Phoenix Observability Service ---
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    container_name: estimator-phoenix
+    restart: unless-stopped
+    ports:
+      - "6006:6006"                           # Phoenix UI dashboard: http://localhost:6006
+      - "4317:4317"                           # OTLP gRPC collector port
+      - "4318:4318"                           # OTLP HTTP collector port
+    environment:
+      - PHOENIX_ENABLE_AUTH=false             # Disable authentication for local development
+    volumes:
+      - ./volumes/phoenix_data:/root/.phoenix # Embedded DuckDB persistence
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # --- Exact-match and Semantic cache service ---
   redis:
     image: redis:8.10                         # 2026-10-29: redis:8.10.3 is the latest stable patch listed on Docker Hub
     container_name: estimator-redis
@@ -26,6 +43,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"   # Maps host.docker.internal to the host IP
 
+  # --- Redis Insight UI for Redis cache service ---
   redisinsight:
     image: redis/redisinsight:latest
     container_name: estimator-redisinsight
@@ -42,21 +60,7 @@ services:
       redis:
         condition: service_healthy
 
-  phoenix:
-    image: arizephoenix/phoenix:latest
-    container_name: estimator-phoenix
-    restart: unless-stopped
-    ports:
-      - "6006:6006"                           # Phoenix UI dashboard: http://localhost:6006
-      - "4317:4317"                           # OTLP gRPC collector port
-      - "4318:4318"                           # OTLP HTTP collector port
-    environment:
-      - PHOENIX_ENABLE_AUTH=false             # Disable authentication for local development
-    volumes:
-      - ./volumes/phoenix_data:/root/.phoenix # Embedded DuckDB persistence
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
+  # --- Relational persistence service (PostgreSQL + pgvector) ---
   postgres:
     image: pgvector/pgvector:pg17             # Precompiled pgvector extension
     container_name: estimator-postgres        # Fixed container name for the PostgreSQL persistence service

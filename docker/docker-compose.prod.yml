@@ -41,7 +41,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # --- Exact-match cache service ---
+  # --- In-Memory Data Store (Redis) for Exact-match and Semantic cache service ---
   redis:
     image: redis:8.10                         # 2026-10-29: redis:8.10.3 is the latest stable patch listed on Docker Hub
     container_name: estimator-redis-prod      # Fixed container name for the Redis cache service
@@ -67,7 +67,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"   # Maps host.docker.internal to the host IP
 
-  # --- Relational persistence service (pgvector-ready for Session 7) ---
+  # --- Relational persistence service (PostgreSQL + pgvector) ---
   postgres:
     image: pgvector/pgvector:pg17             # Precompiled pgvector extension
     container_name: estimator-postgres-prod   # Fixed container name for the PostgreSQL persistence service

@@ -4,11 +4,12 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # --- Third Party Libraries ---
+from pgvector.psycopg import register_vector_async
 from pydantic import SecretStr
 import pytest
 
 # --- App modules ---
-from aie_estimator.foundation.persistence.database import close_pool, open_pool
+from aie_estimator.foundation.persistence.database import DEFAULT_POOL_TIMEOUT_SECONDS, close_pool, open_pool
 from aie_estimator.settings import Environment, Settings
 
 
@@ -34,7 +35,7 @@ async def test_open_pool_constructs_opens_and_returns_pool() -> None:
     """
     GIVEN configured PostgreSQL settings and a healthy AsyncConnectionPool
     WHEN open_pool is awaited
-    THEN AsyncConnectionPool receives kwargs with open=False, open(wait=True) is awaited, and the pool is returned.
+    THEN AsyncConnectionPool receives kwargs with register_vector_async configure hook and open=False, open(wait=True, timeout=DEFAULT_POOL_TIMEOUT_SECONDS) is awaited, and the pool is returned.
     """
     settings = Settings(
         app_env=Environment.TEST,
@@ -58,8 +59,9 @@ async def test_open_pool_constructs_opens_and_returns_pool() -> None:
         "password": "secret",
         "dbname": "estimator",
     }
+    assert call_kwargs["configure"] is register_vector_async
     assert call_kwargs["open"] is False
-    mock_pool.open.assert_awaited_once_with(wait=True)
+    mock_pool.open.assert_awaited_once_with(wait=True, timeout=DEFAULT_POOL_TIMEOUT_SECONDS)
     assert result is mock_pool
 
 

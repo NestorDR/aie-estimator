@@ -1,12 +1,12 @@
 # tests/integration/test_live_postgres_ingestion.py
 
 """
-Opt-in live PostgreSQL end-to-end integration test for Session 6.
+Opt-in live PostgreSQL end-to-end integration tests.
 
-Verifies idempotent SQL migrations (0001 and 0002), FastAPI ingestion job
-lifecycle (POST /runs -> GET /jobs/{job_id}), quarantine upserts, hashed
-pseudonym mapping persistence with source_names provenance, and GDPR Article 17
-CLI erasure against a running estimator-postgres container.
+Verifies idempotent SQL migrations (0001-0003), FastAPI ingestion job lifecycle
+(POST /runs -> GET /jobs/{job_id}), quarantine upserts, hashed pseudonym mapping
+persistence with source_names provenance, GDPR Article 17 CLI erasure, and
+pgvector extension/schema/pool codecs against a running estimator-postgres container.
 """
 
 # --- Python Standard Library ---
@@ -17,20 +17,40 @@ from uuid import UUID
 
 # --- Third Party Libraries ---
 from fastapi.testclient import TestClient
+from pgvector import Vector
 import psycopg
 import pytest
 
 # --- App modules ---
+from aie_estimator.foundation.persistence.database import close_pool, open_pool
+from aie_estimator.foundation.persistence.migrate import apply_migrations
 from aie_estimator.ingestion.pii.forget import main as forget_main
 from aie_estimator.ingestion.pii.pseudonymizer import compute_pii_hash, resolve_pii_salt
-from aie_estimator.foundation.persistence.migrate import apply_migrations
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
 
 pytestmark = pytest.mark.live_db
 
 
+@pytest.fixture(scope="module")
+def live_db_config() -> tuple[Settings, dict[str, str | int]]:
+    """
+    Provide dev PostgreSQL settings and kwargs after verifying idempotent schema migrations.
+
+    :return: Tuple of ``(dev_settings, conn_kwargs)``.
+    """
+    dev_settings = Settings(app_env=Environment.DEV)
+    conn_kwargs = dev_settings.get_database_kwargs()
+    if conn_kwargs is None:
+        pytest.skip("POSTGRES_PASSWORD is not configured for live PostgreSQL verification.")
+
+    apply_migrations(conn_kwargs)
+    assert apply_migrations(conn_kwargs) == []
+    return dev_settings, conn_kwargs
+
+
 def test_live_postgres_migrations_ingestion_and_forget_cli(
+    live_db_config: tuple[Settings, dict[str, str | int]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -40,18 +60,11 @@ def test_live_postgres_migrations_ingestion_and_forget_cli(
          and the forget CLI run end-to-end
     THEN migrations are idempotent, job/quarantine/mapping rows persist, and forget erases the mapping.
 
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
     :param monkeypatch: Pytest monkeypatch fixture.
     :param capsys: Pytest stdout/stderr capture fixture.
     """
-    dev_settings = Settings(app_env=Environment.DEV)
-    conn_kwargs = dev_settings.get_database_kwargs()
-    if conn_kwargs is None:
-        pytest.skip("POSTGRES_PASSWORD is not configured for live PostgreSQL verification.")
-
-    # Verify 0001 and 0002 migrations apply cleanly and are idempotent on repeat runs.
-    apply_migrations(conn_kwargs)
-    second_pass = apply_migrations(conn_kwargs)
-    assert second_pass == []
+    dev_settings, conn_kwargs = live_db_config
 
     # Isolate live verification to PostgreSQL: disable Redis caches and OTel so containers aren't required,
     # and instantiate TestClient after monkeypatch (the shared `client` fixture starts lifespan beforehand).
@@ -111,3 +124,122 @@ def test_live_postgres_migrations_ingestion_and_forget_cli(
             if job_id is not None:
                 conn.execute("DELETE FROM public.ingestion_jobs WHERE job_id = %s;", (job_id,))
             conn.execute("DELETE FROM public.pseudonym_mappings WHERE created_at >= %s;", (test_started_at,))
+
+
+def test_live_postgres_pgvector_schema(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+) -> None:
+    """
+    GIVEN a running pgvector/pgvector:pg17 instance configured in .env.dev
+    WHEN migrations run
+    THEN vector extension, documents/chunks columns, 4 non-vector indexes, and 0 vector indexes exist.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    """
+    _, conn_kwargs = live_db_config
+
+    with psycopg.connect(**conn_kwargs) as conn:
+        assert conn.execute("SELECT extname FROM pg_extension WHERE extname = 'vector';").fetchone() == ("vector",)
+
+        columns = {
+            (table_name, column_name): (is_nullable, data_type)
+            for table_name, column_name, is_nullable, data_type in conn.execute(
+                "SELECT table_name, column_name, is_nullable, data_type FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name IN ('documents', 'chunks');"
+            ).fetchall()
+        }
+        assert {col for table, col in columns if table == "documents"} == {
+            "id",
+            "source_path",
+            "document_type",
+            "ingested_at",
+            "metadata",
+        }
+        assert columns[("documents", "document_type")] == ("NO", "text")
+        assert {col for table, col in columns if table == "chunks"} == {
+            "id",
+            "document_id",
+            "chunk_type",
+            "content",
+            "embedding",
+            "metadata",
+            "created_at",
+        }
+        assert columns[("chunks", "embedding")][0] == "YES"
+        assert columns[("chunks", "chunk_type")] == ("NO", "text")
+
+        indexes = dict(
+            conn.execute(
+                "SELECT indexname, indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename IN ('documents', 'chunks');"
+            ).fetchall()
+        )
+        assert {"ix_documents_source_path", "ix_chunks_document_id", "ix_chunks_chunk_type", "ix_chunks_metadata_gin"}.issubset(
+            indexes.keys()
+        )
+        assert "UNIQUE INDEX" in indexes["ix_documents_source_path"]
+        assert "USING gin" in indexes["ix_chunks_metadata_gin"]
+        for name, indexdef in indexes.items():
+            lowered = indexdef.lower()
+            assert "using hnsw" not in lowered and "using ivfflat" not in lowered, f"Unexpected vector index: {name}"
+            assert "(embedding" not in lowered, f"Unexpected embedding index: {name}"
+
+
+@pytest.mark.anyio
+async def test_live_postgres_pgvector_pool_codecs(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance configured in .env.dev
+    WHEN open_pool connects and writes/reads documents and chunks inside a rolled-back transaction
+    THEN Vector(1536) codecs, nullable embeddings, unique source_path, and ON DELETE CASCADE succeed.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    """
+    dev_settings, _ = live_db_config
+    source_path = "__live_test_pgvector__/budget.json"
+    pool = await open_pool(dev_settings)
+    try:
+        # force_rollback=True isolates test writes without manual row-cleanup logic.
+        async with pool.connection() as conn, conn.transaction(force_rollback=True):
+            row = await (
+                await conn.execute(
+                    "INSERT INTO public.documents (source_path, document_type) VALUES (%s, %s) RETURNING id;",
+                    (source_path, "historical_budget"),
+                )
+            ).fetchone()
+            assert row is not None
+            document_id = int(row[0])
+
+            await conn.execute(
+                "INSERT INTO public.chunks (document_id, chunk_type, content, embedding) VALUES (%s, %s, %s, %s);",
+                (document_id, "budget_component", "embedded chunk", Vector([0.0] * 1536)),
+            )
+            await conn.execute(
+                "INSERT INTO public.chunks (document_id, chunk_type, content, embedding) VALUES (%s, %s, %s, %s);",
+                (document_id, "budget_component", "deferred embedding chunk", None),
+            )
+
+            vector_row = await (
+                await conn.execute(
+                    "SELECT embedding FROM public.chunks WHERE document_id = %s AND embedding IS NOT NULL;",
+                    (document_id,),
+                )
+            ).fetchone()
+            assert vector_row is not None and isinstance(vector_row[0], Vector)
+            assert vector_row[0].dimensions() == 1536
+
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                async with conn.transaction():
+                    await conn.execute(
+                        "INSERT INTO public.documents (source_path, document_type) VALUES (%s, %s);",
+                        (source_path, "historical_budget"),
+                    )
+
+            await conn.execute("DELETE FROM public.documents WHERE id = %s;", (document_id,))
+            remaining = await (
+                await conn.execute("SELECT count(*) FROM public.chunks WHERE document_id = %s;", (document_id,))
+            ).fetchone()
+            assert remaining == (0,)
+    finally:
+        await close_pool(pool)

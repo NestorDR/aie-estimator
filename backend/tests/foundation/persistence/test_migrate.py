@@ -13,28 +13,38 @@ from aie_estimator.foundation.persistence.migrate import apply_migrations, list_
 from aie_estimator.settings import Environment, Settings
 
 
-def test_list_migration_scripts_includes_initial_schema_without_connect_command() -> None:
+@pytest.mark.parametrize(
+    ("filename", "expected_tokens"),
+    [
+        ("0001_initial_schema.sql", ("ingestion_jobs", "pseudonym_mappings", "source_names")),
+        ("0002_quarantine_and_validation_report.sql", ("validation_report", "quarantined_records", "uq_quarantined_source_key_hash")),
+        (
+            "0003_pgvector_documents_and_chunks.sql",
+            ("CREATE EXTENSION IF NOT EXISTS vector", "public.documents", "public.chunks", "ix_documents_source_path", "ix_chunks_metadata_gin"),
+        ),
+    ],
+)
+def test_list_migration_scripts_includes_ordered_pure_sql_scripts(
+    filename: str,
+    expected_tokens: tuple[str, ...],
+) -> None:
     """
     GIVEN packaged SQL scripts under persistence/migrations
     WHEN list_migration_scripts is called
-    THEN 0001_initial_schema.sql is discovered with pure SQL free of psql \\connect commands.
+    THEN scripts are ordered lexicographically, free of psql \\connect commands, and contain expected schema objects.
+
+    :param filename: Expected migration filename.
+    :param expected_tokens: Required SQL tokens expected in the script.
     """
     scripts = list_migration_scripts()
     versions = [version for version, _ in scripts]
-    assert "0001_initial_schema.sql" in versions
-    assert "0002_quarantine_and_validation_report.sql" in versions
+    assert versions == sorted(versions)
+    assert filename in versions
 
-    initial_sql = dict(scripts)["0001_initial_schema.sql"]
-    assert "ingestion_jobs" in initial_sql
-    assert "pseudonym_mappings" in initial_sql
-    assert "source_names" in initial_sql
-    assert "\\connect" not in initial_sql
-
-    quarantine_sql = dict(scripts)["0002_quarantine_and_validation_report.sql"]
-    assert "validation_report" in quarantine_sql
-    assert "quarantined_records" in quarantine_sql
-    assert "uq_quarantined_source_key_hash" in quarantine_sql
-    assert "\\connect" not in quarantine_sql
+    sql = dict(scripts)[filename]
+    assert "\\connect" not in sql
+    for token in expected_tokens:
+        assert token in sql
 
 
 def test_apply_migrations_executes_only_pending_versions() -> None:

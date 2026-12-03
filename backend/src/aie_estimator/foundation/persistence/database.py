@@ -1,9 +1,17 @@
 # src/aie_estimator/foundation/persistence/database.py
 
+"""
+Asynchronous PostgreSQL connection pool lifecycle with ``pgvector`` codec registration.
+
+Keeps schema migrations outside application startup (via the explicit CLI) while ensuring every
+pooled connection registers ``vector`` codecs before repositories execute queries.
+"""
+
 # --- Python Standard Library ---
 from typing import Final
 
 # --- Third Party Libraries ---
+from pgvector.psycopg import register_vector_async
 from psycopg_pool import AsyncConnectionPool
 import structlog
 
@@ -35,10 +43,13 @@ async def open_pool(settings: Settings) -> AsyncConnectionPool:
         min_size=DEFAULT_MIN_POOL_SIZE,
         max_size=DEFAULT_MAX_POOL_SIZE,
         timeout=DEFAULT_POOL_TIMEOUT_SECONDS,
+        # Requires migration 0003 (`CREATE EXTENSION vector`) before startup; missing codecs fail pool.open() on timeout.
+        configure=register_vector_async,
         open=False,
     )
     try:
-        await pool.open(wait=True)
+        # Pass DEFAULT_POOL_TIMEOUT_SECONDS explicitly so pool.open() does not stall for psycopg_pool's 30s default.
+        await pool.open(wait=True, timeout=DEFAULT_POOL_TIMEOUT_SECONDS)
     except Exception as e:
         await pool.close()
         log.critical("database_pool_failed", error=repr(e), exc_info=e)
