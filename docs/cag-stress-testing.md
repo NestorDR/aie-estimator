@@ -2,7 +2,7 @@
 
 ## Overview
 
-The `../backend/evals` suite measures multi-turn Context-Augmented Generation (CAG) degradation past `DEFAULT_SESSION_MAX_TURNS` (`6` in [`constants.py`](../backend/src/aie_estimator/utils/constants.py)) across latency, cost, and memory recall:
+The `../backend/evals` suite measures multi-turn Context-Augmented Generation (CAG) degradation past `DEFAULT_SESSION_MAX_TURNS` (`6` in [`constants.py`](../backend/src/aie_estimator/utils/constants.py)) across latency, cost, and fact recall:
 
 - **Scenarios** ([`scenarios.py`](../backend/evals/stress/scenarios.py)): Three 20-turn profiles—`growing` (`Nimbus`), `pivot` (`Helios`, replacing `React Native` with `Flutter` at turn 5), and `contradiction` (`Atlas`, revising budget from `30000` to `80000` EUR at turn 8)—plus single-turn attachment size test defaults (`ATTACHMENT_SWEEP_TRANSCRIPT`, `attachment_canary_facts(size_kb)` delegating to [`canary_facts`](../backend/evals/stress/fixtures/build_pdfs.py) for `0`, `5`, `20`, `50`, and `100` KB PDFs).
 - **Metrics** ([`metrics.py`](../backend/evals/stress/metrics.py)): Three deterministic evaluators reusing `MetricResult` from [`metrics.py`](../backend/evals/metrics.py):
@@ -10,6 +10,8 @@ The `../backend/evals` suite measures multi-turn Context-Augmented Generation (C
   - `CostBudgetMetric`: checks `TurnObservation.cost_usd <= budget_usd` (default `DEFAULT_COST_BUDGET_USD = 0.05`), failing explicitly when `cost_usd is None`.
   - `MemoryDriftMetric`: performs case-insensitive substring matching against [`SessionInfoResponse`](../backend/src/aie_estimator/schemas/sessions.py) scoped by `FactField` (`"project_name"`, `"technologies"`, `"scope"`, `"summary"`, or `"any"`).
 - **Runner** ([`run.py`](../backend/evals/stress/run.py)): Orchestrates sessions against `/api/v1/sessions`, writes per-turn telemetry and metric verdicts to `../backend/evals`, and generates P50/P95 summary and Markdown curve tables via [`build_report_tables`](../backend/evals/stress/run.py) when `--report-tables` is passed.
+
+In this suite, **fact recall** is the fraction of checks in which a fact introduced earlier (the Turn-1 project name or an attachment canary) is still found in the post-turn [`SessionInfoResponse`](../backend/src/aie_estimator/schemas/sessions.py) snapshot, using the case-insensitive substring match of `MemoryDriftMetric`. Each check scores `1.0` (present) or `0.0` (missing), and the percentages in the reports are the mean of those scores.
 
 ## Usage Examples
 

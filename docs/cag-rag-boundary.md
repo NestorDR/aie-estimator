@@ -8,6 +8,8 @@ The CAG-RAG pipeline boundary separates the latency-bound online estimation path
 
 Grounded in [`REPORT.md`](../backend/evals/stress/REPORT.md), pure Context-Augmented Generation (CAG) fails production latency and recall thresholds as corpus and conversation sizes grow (`61/65` turns exceeded `8,000 ms`, P50 reached `17,442 ms` at `>=10000` tokens, attachment truncation produced `0.0%` canary recall, and Turn-1 `ProjectMetadata` recall dropped to `0.0%` from Turn 2 onward in `pivot` and `contradiction`).
 
+Here, **recall** means fact recall: the fraction of checks in which a fact introduced earlier (the Turn-1 project name or an attachment canary) is still found in the post-turn session snapshot, as scored by `MemoryDriftMetric` (see [`cag-stress-testing.md`](cag-stress-testing.md)).
+
 The architecture adopts a **hybrid CAG + RAG** target evaluated across four constraints and four axes without shipping dead diagnostic code inside `../backend/src`:
 
 | Dimension | Assessment Summary | Architectural Consequence |
