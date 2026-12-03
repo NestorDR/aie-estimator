@@ -9,10 +9,15 @@ from anthropic import AsyncAnthropic
 import pytest
 
 # --- App modules ---
-from aie_estimator.dependencies.rag_dependencies import get_chunker_registry, get_rag_ingest_service
+from aie_estimator.dependencies.rag_dependencies import (
+    get_chunker_registry,
+    get_rag_ingestor,
+    get_semantic_retriever,
+)
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
-from aie_estimator.generation.rag.ingest_service import RagIngestService
+from aie_estimator.generation.rag.ingestor import RagIngestor
+from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.settings import Environment, Settings
 
 
@@ -52,21 +57,35 @@ def test_get_chunker_registry_gates_credentialed_strategies(with_credentials: bo
     assert (registry["contextual_retrieval"] is not None) is with_credentials
 
 
-def test_get_rag_ingest_service_constructs_service() -> None:
+def test_get_rag_ingestor_constructs_ingestor() -> None:
     """
     GIVEN a VectorStoreRepository, chunker registry, embedder, and settings
-    WHEN get_rag_ingest_service is invoked
-    THEN a configured RagIngestService instance is returned.
+    WHEN get_rag_ingestor is invoked
+    THEN a configured RagIngestor instance is returned.
     """
     repository = MagicMock(spec=VectorStoreRepository)
     embedder = MagicMock(spec=OpenAIEmbedder)
     settings = Settings(app_env=Environment.TEST)
 
-    service = get_rag_ingest_service(
+    ingestor = get_rag_ingestor(
         repository=repository,
         chunker_registry={},
         embedder=embedder,
         settings=settings,
     )
 
-    assert isinstance(service, RagIngestService)
+    assert isinstance(ingestor, RagIngestor)
+
+
+def test_get_semantic_retriever_constructs_retriever() -> None:
+    """
+    GIVEN a VectorStoreRepository and optional OpenAIEmbedder
+    WHEN get_semantic_retriever is invoked
+    THEN a configured SemanticRetriever instance is returned.
+    """
+    repository = MagicMock(spec=VectorStoreRepository)
+    embedder = MagicMock(spec=OpenAIEmbedder)
+
+    retriever = get_semantic_retriever(repository=repository, embedder=embedder)
+
+    assert isinstance(retriever, SemanticRetriever)

@@ -1,4 +1,4 @@
-# src/aie_estimator/generation/rag/ingest_service.py
+# src/aie_estimator/generation/rag/ingestor.py
 """
 Transactional RAG document ingestion orchestration.
 
@@ -36,7 +36,7 @@ _DETAIL_EMBEDDER_UNAVAILABLE: Final[str] = "Embedding service is not available."
 _DETAIL_CHUNKER_UNAVAILABLE: Final[str] = "Requested chunking strategy is not available."
 
 
-class IngestServiceUnavailableError(Exception):
+class IngestorUnavailableError(Exception):
     """Raised when a required embedding or chunking dependency is unconfigured."""
 
     def __init__(self, *, reason: str, detail: str) -> None:
@@ -60,7 +60,7 @@ class IngestResult:
     estimated_cost_usd: float
 
 
-class RagIngestService:
+class RagIngestor:
     """Orchestrates single-document duplicate checking, chunking, embedding, and atomic storage."""
 
     def __init__(
@@ -72,7 +72,7 @@ class RagIngestService:
         embedding_model: str,
     ) -> None:
         """
-        Initialize the ingest service with persistence, chunking, and embedding collaborators.
+        Initialize the ingestor with persistence, chunking, and embedding collaborators.
 
         :param repository: Atomic PostgreSQL + pgvector repository.
         :param chunker_registry: Strategy-keyed mapping of configured chunkers.
@@ -91,21 +91,21 @@ class RagIngestService:
         :param request: Validated single-document ingest request.
 
         :return: ``IngestResult`` containing ``EmbeddingIngestResponse`` and token/cost telemetry.
-        :raises IngestServiceUnavailableError: If the embedder or requested chunker is unconfigured.
+        :raises IngestorUnavailableError: If the embedder or requested chunker is unconfigured.
         :raises DuplicateDocumentError: If ``request.source_path`` already exists in ``public.documents``.
         """
         started_at = time.perf_counter()
 
         # Check service availability before hitting the database or external APIs.
         if self._embedder is None:
-            raise IngestServiceUnavailableError(
+            raise IngestorUnavailableError(
                 reason="embedder_unavailable",
                 detail=_DETAIL_EMBEDDER_UNAVAILABLE,
             )
 
         chunker = self._chunker_registry.get(request.strategy)
         if chunker is None:
-            raise IngestServiceUnavailableError(
+            raise IngestorUnavailableError(
                 reason="chunker_unavailable",
                 detail=_DETAIL_CHUNKER_UNAVAILABLE,
             )

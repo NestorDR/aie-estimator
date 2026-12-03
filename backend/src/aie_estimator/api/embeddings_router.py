@@ -5,7 +5,7 @@ POST /api/v1/embeddings/ingest
 
 Transactional RAG ingestion endpoint: delegates single-document duplicate
 pre-checks, chunking, batch embedding, and atomic PostgreSQL + ``pgvector``
-persistence to ``RagIngestService``. Returns ``409 Conflict`` with top-level
+persistence to ``RagIngestor``. Returns ``409 Conflict`` with top-level
 ``detail`` and ``document_id`` on duplicate ``source_path`` and maps provider
 or database failures to sanitized ``503``/``502``/``500`` responses.
 """
@@ -23,11 +23,11 @@ import psycopg
 import structlog
 
 # --- App modules ---
-from aie_estimator.dependencies import get_rag_ingest_service, get_settings
+from aie_estimator.dependencies import get_rag_ingestor, get_settings
 from aie_estimator.foundation.persistence.repositories.vector_store import DuplicateDocumentError
-from aie_estimator.generation.rag.ingest_service import (
-    IngestServiceUnavailableError,
-    RagIngestService,
+from aie_estimator.generation.rag.ingestor import (
+    IngestorUnavailableError,
+    RagIngestor,
 )
 from aie_estimator.schemas.embeddings import (
     ChunkingStrategy,
@@ -102,14 +102,14 @@ def _failure(
 )
 async def ingest_embeddings(
     request: EmbeddingIngestRequest,
-    service: RagIngestService = Depends(get_rag_ingest_service),
+    ingestor: RagIngestor = Depends(get_rag_ingestor),
     settings: Settings = Depends(get_settings),
 ) -> EmbeddingIngestResponse | JSONResponse:
     """
     Chunk, embed, and atomically persist a single historical budget document.
 
     :param request: Validated single-document ingest request.
-    :param service: Transactional ``RagIngestService`` wired via FastAPI DI.
+    :param ingestor: Transactional ``RagIngestor`` wired via FastAPI DI.
     :param settings: Application settings providing the embedding model name.
 
     :return: ``EmbeddingIngestResponse`` on ``200 OK`` or ``JSONResponse`` on ``409 Conflict``.
@@ -132,7 +132,7 @@ async def ingest_embeddings(
         )
 
         try:
-            result = await service.ingest(request)
+            result = await ingestor.ingest(request)
         except DuplicateDocumentError as e:
             span.set_attribute("embeddings.duplicate_document_id", e.document_id)
             log.info(
@@ -146,7 +146,7 @@ async def ingest_embeddings(
                 status_code=status.HTTP_409_CONFLICT,
                 content={"detail": _DETAIL_DUPLICATE, "document_id": e.document_id},
             )
-        except IngestServiceUnavailableError as e:
+        except IngestorUnavailableError as e:
             raise _failure(
                 span=span,
                 reason=e.reason,

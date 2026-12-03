@@ -169,6 +169,7 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
 | `POST` | `/api/v1/embeddings/ingest` | Transactional: chunks a historical budget (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds chunks, persists `documents` + `chunks` atomically in PostgreSQL + `pgvector`, and returns `409 Conflict` on duplicate `source_path` (see [RAG Embedding](docs/rag-embedding.md)) |
+| `POST` | `/api/v1/search` | Embeds a natural-language query and returns the top-`k` (`1..50`) chunks ordered by ascending cosine distance (`<=>`) in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
 
 See [API Schemas & Data Contracts](docs/api-schemas.md), [Conversational Sessions](docs/conversational-sessions.md), and [Multi-Format Ingestion Pipeline](docs/multi-format-ingestion.md) for payload contracts, multipart examples, and error mappings.
 
@@ -202,6 +203,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [PostgreSQL Persistence](docs/postgres-persistence.md): Async `psycopg_pool` lifecycle with `pgvector` support, versioned `.sql` migrations, and relational/vector repositories.
 - [Prompt Engine](docs/prompt-engine.md): Versioned Jinja2 templates and decoupled prompt/API versioning.
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
+- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search`, cosine-distance (`<=>`) ranking, empty-corpus handling, and sanitized error/telemetry contracts.
 - [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `TranscriptDocument` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`), embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`), transcript topic segmentation, [strategy comparison](backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md), and Late Chunking ADR.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.

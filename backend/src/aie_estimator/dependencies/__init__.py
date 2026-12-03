@@ -40,5 +40,6 @@ from aie_estimator.dependencies.persistence_dependencies import (
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry as get_chunker_registry,
     get_embedder as get_embedder,
-    get_rag_ingest_service as get_rag_ingest_service,
+    get_rag_ingestor as get_rag_ingestor,
+    get_semantic_retriever as get_semantic_retriever,
 )

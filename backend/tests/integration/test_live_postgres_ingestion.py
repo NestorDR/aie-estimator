@@ -22,6 +22,7 @@ import psycopg
 import pytest
 
 # --- App modules ---
+from aie_estimator.dependencies import get_embedder
 from aie_estimator.foundation.persistence.database import close_pool, open_pool
 from aie_estimator.foundation.persistence.migrate import apply_migrations
 from aie_estimator.foundation.persistence.repositories.vector_store import (
@@ -332,4 +333,87 @@ async def test_live_postgres_vector_store_repository(
     finally:
         async with pool.connection() as conn:
             await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_vector_store__/%';")
+        await close_pool(pool)
+
+
+@pytest.mark.anyio
+async def test_live_postgres_search_endpoint(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance configured in .env.dev
+    WHEN POST /api/v1/search is called against an empty/seeded corpus with a deterministic embedder
+    THEN empty corpus returns 200 with results=[] and seeded chunks return ordered by ascending <=> distance.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    monkeypatch.setenv("APP_ENV", "dev")
+    monkeypatch.setenv("ENABLE_EXACT_CACHE", "false")
+    monkeypatch.setenv("ENABLE_SEMANTIC_CACHE", "false")
+    monkeypatch.setenv("ENABLE_OTEL_TRACING", "false")
+
+    source_path = "__live_test_search__/budget.json"
+    near_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+    far_vec = [0.0, 1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+
+    # Deterministic stub avoids OpenAI API key/spend while exercising real FastAPI DI, pool, and pgvector SQL.
+    class _StubEmbedder:
+        async def embed_one(self, _text: str) -> list[float]:
+            return near_vec
+
+    pool = await open_pool(dev_settings)
+    repo = VectorStoreRepository(pool)
+    backend_options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else None
+    app = create_app()
+    app.dependency_overrides[get_embedder] = lambda: _StubEmbedder()
+
+    try:
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_search__/%';")
+            count_row = await (
+                await conn.execute("SELECT count(*) FROM public.chunks WHERE embedding IS NOT NULL;")
+            ).fetchone()
+            has_existing_chunks = bool(count_row and count_row[0] > 0)
+
+        with TestClient(app, backend_options=backend_options) as client:
+            if not has_existing_chunks:
+                empty_resp = client.post("/api/v1/search", json={"query": "OAuth2 API", "k": 5})
+                assert empty_resp.status_code == 200
+                assert empty_resp.json()["results"] == []
+
+            document_id = await repo.persist_document_with_chunks(
+                source_path=source_path,
+                document_type="historical_budget",
+                doc_metadata={"budget_id": "BUD-LIVE-SEARCH"},
+                chunks=[
+                    ChunkInsert(
+                        chunk_type="budget_segment",
+                        content="Far orthogonal chunk",
+                        embedding=far_vec,
+                        metadata={"chunk_id": "BUD-LIVE-SEARCH::far"},
+                    ),
+                    ChunkInsert(
+                        chunk_type="budget_component",
+                        content="Near matching chunk",
+                        embedding=near_vec,
+                        metadata={"chunk_id": "BUD-LIVE-SEARCH::near"},
+                    ),
+                ],
+            )
+
+            search_resp = client.post("/api/v1/search", json={"query": "OAuth2 API", "k": 5})
+            assert search_resp.status_code == 200
+            results = search_resp.json()["results"]
+            distances = [item["distance"] for item in results]
+            assert distances == sorted(distances)
+            doc_results = [item for item in results if item["document_id"] == document_id]
+            assert [item["chunk_type"] for item in doc_results] == ["budget_component", "budget_segment"]
+            assert doc_results[0]["distance"] == pytest.approx(0.0)
+    finally:
+        app.dependency_overrides.clear()
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_search__/%';")
         await close_pool(pool)
