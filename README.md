@@ -104,7 +104,7 @@ aie-estimator/
 │   │       ├── api/                    # FastAPI HTTP route handlers
 │   │       ├── domain/                 # Estimation orchestration and domain exceptions
 │   │       ├── foundation/             # Attachments, guardrails, LLM dispatch, persistence, prompts
-│   │       ├── generation/             # Agentic ACB, two-tier CAG caching, conversational sessions, RAG embeddings
+│   │       ├── generation/             # Agentic ACB, two-tier CAG caching, conversational sessions, RAG chunking, embeddings & search
 │   │       ├── ingestion/              # Offline corpus ingestion pipeline boundary
 │   │       ├── schemas/                # Shared Pydantic v2 data contracts across layers
 │   │       └── utils/                  # Canonical time, model, and session constants
@@ -232,9 +232,9 @@ Architecture and feature guides in [`docs/`](docs/):
 - [Observability](docs/observability.md): Structlog event taxonomy, OpenTelemetry context injection, and Arize Phoenix tracing.
 - [PostgreSQL Persistence](docs/postgres-persistence.md): Async `psycopg_pool` lifecycle with `pgvector` support, versioned `.sql` migrations, and relational/vector repositories.
 - [Prompt Engine](docs/prompt-engine.md): Versioned Jinja2 templates and decoupled prompt/API versioning.
+- [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `TranscriptDocument` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`), embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`), transcript topic segmentation, [strategy comparison](backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md), and Late Chunking ADR.
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
 - [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search`, cosine-distance (`<=>`) ranking, empty-corpus handling, [`query_examples.py`](backend/scripts/query_examples.py) verification CLI, and [live baseline output](backend/output_examples_s08.txt).
-- [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `TranscriptDocument` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`), embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`), transcript topic segmentation, [strategy comparison](backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md), and Late Chunking ADR.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.
