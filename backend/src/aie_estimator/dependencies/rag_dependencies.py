@@ -1,0 +1,89 @@
+# src/aie_estimator/dependencies/rag_dependencies.py
+"""RAG embedding and chunking strategy factories for FastAPI dependency injection.
+
+Wires ``OpenAIEmbedder`` and the strategy-keyed chunker registry while keeping credential-gated
+strategies optional (``None`` when required keys are unset) so routers return HTTP 503 instead
+of failing at startup.
+"""
+
+# --- Third Party Libraries ---
+from anthropic import AsyncAnthropic
+from fastapi import Depends
+from openai import AsyncOpenAI
+
+# --- App modules ---
+from aie_estimator.dependencies.common_dependencies import (
+    get_anthropic_client,
+    get_openai_client,
+    get_settings,
+)
+from aie_estimator.generation.rag.chunking.protocol import Chunker
+from aie_estimator.generation.rag.chunking.strategies.contextual_retrieval import ContextualRetrievalChunker
+from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
+from aie_estimator.generation.rag.chunking.strategies.propositional import PropositionalChunker
+from aie_estimator.generation.rag.chunking.strategies.recursive import RecursiveChunker
+from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticChunker
+from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
+from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.schemas.embeddings import ChunkingStrategy
+from aie_estimator.settings import Settings
+from aie_estimator.utils.constants import PROVIDER_PREFIXES
+
+
+def get_embedder(
+    client: AsyncOpenAI | None = Depends(get_openai_client),
+) -> OpenAIEmbedder | None:
+    """
+    Construct the async ``OpenAIEmbedder`` when an OpenAI client is available.
+
+    :param client: Optional ``AsyncOpenAI`` client from ``get_openai_client``.
+
+    :return: Configured ``OpenAIEmbedder``, or ``None`` when ``OPENAI_API_KEY`` is missing.
+    """
+    if client is None:
+        return None
+    return OpenAIEmbedder(client=client)
+
+
+def _has_any_llm_api_key(settings: Settings) -> bool:
+    """
+    Check whether at least one chat LLM provider key is configured for LiteLLM/native dispatch.
+
+    :param settings: Application settings instance.
+
+    :return: ``True`` if any provider key is non-empty, ``False`` otherwise.
+    """
+    # Inspect SecretStr attributes dynamically so whitespace-only/empty keys are treated as unset.
+    return any(
+        bool((secret := getattr(settings, f"{provider}_api_key", None)) and secret.get_secret_value().strip())
+        for provider in PROVIDER_PREFIXES
+    )
+
+
+def get_chunker_registry(
+    embedder: OpenAIEmbedder | None = Depends(get_embedder),
+    anthropic_client: AsyncAnthropic | None = Depends(get_anthropic_client),
+    settings: Settings = Depends(get_settings),
+) -> dict[ChunkingStrategy, Chunker | None]:
+    """
+    Construct the strategy-keyed chunker registry used by the embedding ingest endpoint.
+
+    Strategies whose required provider credentials are unset resolve to ``None`` so
+    the router returns HTTP 503 rather than failing with ``KeyError``.
+
+    :param embedder: Optional ``OpenAIEmbedder`` for ``semantic`` chunking.
+    :param anthropic_client: Optional ``AsyncAnthropic`` client for ``contextual_retrieval``.
+    :param settings: Application settings used to check LLM provider availability.
+
+    :return: Mapping from every ``ChunkingStrategy`` name to a ``Chunker`` or ``None``.
+    """
+    return {
+        "structural": JSONStructuralChunker(),
+        "recursive": RecursiveChunker(),
+        "hierarchical": HierarchicalChunker(),
+        "semantic": SemanticChunker(embedder=embedder) if embedder is not None else None,
+        "propositional": PropositionalChunker() if _has_any_llm_api_key(settings) else None,
+        "contextual_retrieval": (
+            ContextualRetrievalChunker(client=anthropic_client) if anthropic_client is not None else None
+        ),
+    }

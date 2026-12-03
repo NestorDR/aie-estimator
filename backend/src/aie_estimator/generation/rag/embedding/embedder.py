@@ -106,7 +106,7 @@ class OpenAIEmbedder:
             kwargs["dimensions"] = self._dimensions
 
         # Explicit (1s, 2s, 4s) RateLimitError backoff is implemented here (with client max_retries=0
-        # in dependencies.py) rather than delegating to AsyncOpenAI's built-in retries so we honor
+        # in dependencies/common_dependencies.py) rather than delegating to AsyncOpenAI's built-in retries so we honor
         # the s07.0 schedule, emit `embedding_batch_rate_limit_hit` structlog warnings, and keep retry
         # timing deterministically testable.
         # Runs 1 initial attempt + `retry_attempts` retries, re-raising on the final failure without an extra sleep.

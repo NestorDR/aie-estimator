@@ -18,7 +18,7 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 - **Generation** ([`backend/src/aie_estimator/generation/`](backend/src/aie_estimator/generation/)): Actor-Critic-Boss orchestration (`agentic/`), two-tier Redis caching (`cag/`), conversational session state (`conversation/`), and RAG chunking & async embeddings (`rag/`).
 - **API** ([`backend/src/aie_estimator/api/`](backend/src/aie_estimator/api/)): FastAPI HTTP routes (`POST /api/v1/estimate`, `POST /api/v1/sessions`, `GET /api/v1/sessions/{session_id}`, `POST /api/v1/sessions/{session_id}/estimate`, `POST /api/v1/sessions/{session_id}/estimate-acb`, `POST /api/v1/ingestion/runs`, `GET /api/v1/ingestion/jobs/{job_id}`, `POST /api/v1/embeddings/ingest`, `GET /health`, `GET /`).
 - **Ingestion** ([`backend/src/aie_estimator/ingestion/`](backend/src/aie_estimator/ingestion/)): Offline corpus ingestion package (`catalog/`, `documents/`, `loaders/`, `parsers/`, `cleaning/`, `normalizers/`, `pii/`, `orchestrator.py`, `inspect_budgets.py`) separated from the latency-bound online CAG estimation path.
-- **Configuration & Composition** ([`settings.py`](backend/src/aie_estimator/settings.py), [`dependencies.py`](backend/src/aie_estimator/dependencies.py), [`server.py`](backend/src/aie_estimator/server.py)): `pydantic-settings` environment management, cached dependency injection factories, and FastAPI application factory (`create_app`).
+- **Configuration & Composition** ([`settings.py`](backend/src/aie_estimator/settings.py), [`dependencies/`](backend/src/aie_estimator/dependencies/__init__.py), [`server.py`](backend/src/aie_estimator/server.py)): `pydantic-settings` environment management, cached dependency injection factories, and FastAPI application factory (`create_app`).
 - **Streamlit UI** ([`backend/streamlit_app.py`](backend/streamlit_app.py)): Session-only conversational Streamlit chat UI with tier selector, opt-in ACB review + `BossTrace` viewer, multi-file upload, sidebar `ProjectMetadata` inspection, and telemetry viewer.
 
 ### Context-Augmented Generation (CAG) Workflow
@@ -67,7 +67,7 @@ aie-estimator/
 │   │       ├── model_catalog.py        # Dynamic model catalog resolution and ModelSpec
 │   │       ├── settings.py             # Pydantic BaseSettings configuration
 │   │       ├── logging.py              # Structured logging and stdlib logging bootstrap
-│   │       ├── dependencies.py         # Centralized Composition Root and dependency factories
+│   │       ├── dependencies/           # Centralized Composition Root and domain-aligned DI factories
 │   │       ├── server.py               # FastAPI application factory and lifespan handling
 │   │       ├── telemetry.py            # OpenTelemetry TracerProvider and structlog context injection
 │   │       ├── llm_profiles.yml        # LiteLLM router profiles, tiers, and telemetry config

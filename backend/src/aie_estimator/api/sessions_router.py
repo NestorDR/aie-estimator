@@ -16,12 +16,12 @@ from aie_estimator.dependencies import (
     get_caller_tier,
     get_compression_policy,
     get_critic,
-    get_moderation_client,
     get_session_store,
 )
 from aie_estimator.domain.acb_orchestrator_service import run_session_estimation_acb
 from aie_estimator.domain.session_turns_service import run_session_estimation
 from aie_estimator.foundation.attachments.extractor import validate_attachment_count
+from aie_estimator.foundation.guardrails.input import get_moderation_client
 from aie_estimator.foundation.llm import GenerationOptions
 from aie_estimator.generation.agentic.boss import Boss
 from aie_estimator.generation.agentic.critic import Critic

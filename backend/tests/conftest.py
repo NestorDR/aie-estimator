@@ -129,11 +129,11 @@ def default_tiered_cache_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: mock_semantic,
     )
     monkeypatch.setattr(
-        "aie_estimator.dependencies.get_exact_cache",
+        "aie_estimator.dependencies.estimations_dependencies.get_exact_cache",
         lambda: mock_exact,
     )
     monkeypatch.setattr(
-        "aie_estimator.dependencies._get_semantic_cache",
+        "aie_estimator.dependencies.estimations_dependencies._get_semantic_cache",
         lambda: mock_semantic,
     )
 

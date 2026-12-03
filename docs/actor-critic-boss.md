@@ -7,7 +7,7 @@ The Actor-Critic-Boss (ACB) pipeline decouples initial estimation generation (**
 - **Schemas**: [acb.py](../backend/src/aie_estimator/schemas/acb.py) (`CriticFeedback`, `CriticIssue`, `ACBIteration`, `BossTrace`, `ACBResponse`)
 - **Services**: [critic.py](../backend/src/aie_estimator/generation/agentic/critic.py), [boss.py](../backend/src/aie_estimator/generation/agentic/boss.py), [acb_orchestrator_service.py](../backend/src/aie_estimator/domain/acb_orchestrator_service.py), [session_turns_service.py](../backend/src/aie_estimator/domain/session_turns_service.py)
 - **Prompts**: [critic/v1/system.j2](../backend/src/aie_estimator/foundation/prompts/critic/v1/system.j2), [critic/v1/user.j2](../backend/src/aie_estimator/foundation/prompts/critic/v1/user.j2), [estimation/v3/user.j2](../backend/src/aie_estimator/foundation/prompts/estimation/v3/user.j2), [loader.py](../backend/src/aie_estimator/foundation/prompts/loader.py)
-- **Router & DI**: [sessions_router.py](../backend/src/aie_estimator/api/sessions_router.py), [dependencies.py](../backend/src/aie_estimator/dependencies.py), [settings.py](../backend/src/aie_estimator/settings.py)
+- **Router & DI**: [sessions_router.py](../backend/src/aie_estimator/api/sessions_router.py), [estimations_dependencies.py](../backend/src/aie_estimator/dependencies/estimations_dependencies.py), [settings.py](../backend/src/aie_estimator/settings.py)
 
 ## Usage Examples
 
