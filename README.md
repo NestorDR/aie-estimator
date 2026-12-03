@@ -168,7 +168,7 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/sessions/{session_id}/estimate-acb` | Executes a bounded Actor-Critic-Boss conversational estimation returning `BossTrace` |
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
-| `POST` | `/api/v1/embeddings/ingest` | Stateless: chunks historical budgets (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds them, and returns vectors with token and cost stats (see [RAG Embedding](docs/rag-embedding.md)) |
+| `POST` | `/api/v1/embeddings/ingest` | Transactional: chunks a historical budget (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds chunks, persists `documents` + `chunks` atomically in PostgreSQL + `pgvector`, and returns `409 Conflict` on duplicate `source_path` (see [RAG Embedding](docs/rag-embedding.md)) |
 
 See [API Schemas & Data Contracts](docs/api-schemas.md), [Conversational Sessions](docs/conversational-sessions.md), and [Multi-Format Ingestion Pipeline](docs/multi-format-ingestion.md) for payload contracts, multipart examples, and error mappings.
 

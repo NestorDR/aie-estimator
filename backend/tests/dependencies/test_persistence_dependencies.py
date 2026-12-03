@@ -16,10 +16,12 @@ from aie_estimator.dependencies.persistence_dependencies import (
     get_jobs_repository,
     get_mappings_repository,
     get_quarantined_records_repository,
+    get_vector_store_repository,
 )
 from aie_estimator.foundation.persistence.repositories.jobs import JobsRepository
 from aie_estimator.foundation.persistence.repositories.mappings import MappingsRepository
 from aie_estimator.foundation.persistence.repositories.quarantine import QuarantinedRecordsRepository
+from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 
 
 def test_get_db_pool_returns_pool_or_raises_when_uninitialized(
@@ -45,8 +47,9 @@ def test_get_db_pool_returns_pool_or_raises_when_uninitialized(
         (get_jobs_repository, JobsRepository),
         (get_mappings_repository, MappingsRepository),
         (get_quarantined_records_repository, QuarantinedRecordsRepository),
+        (get_vector_store_repository, VectorStoreRepository),
     ],
-    ids=["jobs", "mappings", "quarantine"],
+    ids=["jobs", "mappings", "quarantine", "vector_store"],
 )
 def test_get_persistence_repositories_wire_pool(
     factory: Callable[..., object],

@@ -24,6 +24,12 @@ import pytest
 # --- App modules ---
 from aie_estimator.foundation.persistence.database import close_pool, open_pool
 from aie_estimator.foundation.persistence.migrate import apply_migrations
+from aie_estimator.foundation.persistence.repositories.vector_store import (
+    EMBEDDING_DIMENSIONS,
+    ChunkInsert,
+    DuplicateDocumentError,
+    VectorStoreRepository,
+)
 from aie_estimator.ingestion.pii.forget import main as forget_main
 from aie_estimator.ingestion.pii.pseudonymizer import compute_pii_hash, resolve_pii_salt
 from aie_estimator.server import create_app
@@ -242,4 +248,88 @@ async def test_live_postgres_pgvector_pool_codecs(
             ).fetchone()
             assert remaining == (0,)
     finally:
+        await close_pool(pool)
+
+
+@pytest.mark.anyio
+async def test_live_postgres_vector_store_repository(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance configured in .env.dev
+    WHEN VectorStoreRepository persists, rolls back on chunk error, rejects duplicates, and searches by cosine distance
+    THEN atomic persistence, rollback, DuplicateDocumentError, chunk_type storage, and ascending <=> ranking succeed.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    """
+    dev_settings, _ = live_db_config
+    source_path = "__live_test_vector_store__/budget.json"
+    rollback_path = "__live_test_vector_store__/rollback.json"
+
+    near_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+    far_vec = [0.0, 1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+
+    pool = await open_pool(dev_settings)
+    repo = VectorStoreRepository(pool)
+    try:
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_vector_store__/%';")
+
+        assert await repo.find_document_id(source_path) is None
+
+        document_id = await repo.persist_document_with_chunks(
+            source_path=source_path,
+            document_type="historical_budget",
+            doc_metadata={"budget_id": "BUD-LIVE-1"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_segment",
+                    content="Far orthogonal segment",
+                    embedding=far_vec,
+                    metadata={"chunk_id": "BUD-LIVE-1::r0"},
+                ),
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="Near matching component",
+                    embedding=near_vec,
+                    metadata={"chunk_id": "BUD-LIVE-1::AUTH-1"},
+                ),
+                ChunkInsert(
+                    chunk_type="budget_parent",
+                    content="Deferred embedding parent",
+                    embedding=None,
+                    metadata={"chunk_id": "BUD-LIVE-1::parent"},
+                ),
+            ],
+        )
+
+        assert await repo.find_document_id(source_path) == document_id
+
+        with pytest.raises(DuplicateDocumentError, match=r"document_id=") as exc_info:
+            await repo.persist_document_with_chunks(
+                source_path=source_path,
+                document_type="historical_budget",
+                doc_metadata={},
+                chunks=[],
+            )
+        assert exc_info.value.document_id == document_id
+
+        # PostgreSQL text columns reject NUL bytes, forcing chunk executemany to fail mid-transaction.
+        with pytest.raises(psycopg.DataError):
+            await repo.persist_document_with_chunks(
+                source_path=rollback_path,
+                document_type="historical_budget",
+                doc_metadata={},
+                chunks=[ChunkInsert(chunk_type="budget_component", content="bad\x00chunk", embedding=near_vec)],
+            )
+        assert await repo.find_document_id(rollback_path) is None
+
+        matches = await repo.search_by_cosine_distance(near_vec, k=5)
+        doc_matches = [m for m in matches if m.document_id == document_id]
+        assert [m.chunk_type for m in doc_matches] == ["budget_component", "budget_segment"]
+        assert doc_matches[0].distance < doc_matches[1].distance
+        assert doc_matches[0].metadata["chunk_id"] == "BUD-LIVE-1::AUTH-1"
+    finally:
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_vector_store__/%';")
         await close_pool(pool)

@@ -29,6 +29,9 @@ import structlog
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
 
+# region Models
+
+
 class Mapping(BaseModel):
     """Immutable domain view of a ``pseudonym_mappings`` row."""
 
@@ -41,6 +44,9 @@ class Mapping(BaseModel):
     pseudonym: str
     source_names: tuple[str, ...] = ()
     created_at: datetime
+
+
+# endregion Models
 
 
 MAPPING_TABLE: Final[Identifier] = Identifier("public", Mapping.__tablename__)

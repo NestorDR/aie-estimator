@@ -207,8 +207,8 @@ def test_chunking_result_is_frozen_and_request_validates_strategy() -> None:
         result.extra_api_calls = 1  # type: ignore[misc]
 
     budget = _make_budget()
-    default_req = EmbeddingIngestRequest(budgets=[budget])
+    default_req = EmbeddingIngestRequest(source_path="data/budgets/b1.json", content=budget)
     assert default_req.strategy == "structural"
 
     with pytest.raises(ValidationError, match=r"Input should be"):
-        EmbeddingIngestRequest(budgets=[budget], strategy="unknown")  # type: ignore[arg-type]
+        EmbeddingIngestRequest(source_path="data/budgets/b1.json", content=budget, strategy="unknown")  # type: ignore[arg-type]

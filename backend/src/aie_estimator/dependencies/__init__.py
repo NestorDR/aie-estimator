@@ -35,8 +35,10 @@ from aie_estimator.dependencies.persistence_dependencies import (
     get_jobs_repository as get_jobs_repository,
     get_mappings_repository as get_mappings_repository,
     get_quarantined_records_repository as get_quarantined_records_repository,
+    get_vector_store_repository as get_vector_store_repository,
 )
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry as get_chunker_registry,
     get_embedder as get_embedder,
+    get_rag_ingest_service as get_rag_ingest_service,
 )

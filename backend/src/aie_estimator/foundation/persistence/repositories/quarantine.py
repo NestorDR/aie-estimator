@@ -23,6 +23,9 @@ import structlog
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
 
+# region Models
+
+
 class QuarantinedRecordInput(BaseModel):
     """Immutable payload emitted by cleaning/validation for a quarantined record."""
 
@@ -51,6 +54,9 @@ class QuarantinedRecord(BaseModel):
     seen_count: int
     first_seen_at: datetime
     last_seen_at: datetime
+
+
+# endregion Models
 
 
 QUARANTINED_TABLE: Final[Identifier] = Identifier("public", QuarantinedRecord.__tablename__)

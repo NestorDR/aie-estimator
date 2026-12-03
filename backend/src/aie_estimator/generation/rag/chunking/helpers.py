@@ -15,9 +15,22 @@ from typing import Any, Final
 import structlog
 
 # --- App modules ---
-from aie_estimator.schemas.embeddings import BudgetComponent, Chunk, ChunkingResult, HistoricalBudget
+from aie_estimator.schemas.embeddings import (
+    BudgetComponent,
+    Chunk,
+    ChunkingResult,
+    ChunkingStrategy,
+    HistoricalBudget,
+)
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
+
+_DEFAULT_BUDGET_CHUNK_TYPE: Final[str] = "budget_component"
+_STRATEGY_CHUNK_TYPES: Final[dict[ChunkingStrategy | None, str]] = {
+    "propositional": "budget_proposition",
+    "recursive": "budget_segment",
+    "semantic": "budget_segment",
+}
 
 
 def _format_component_body(component: BudgetComponent) -> str:
@@ -145,3 +158,49 @@ def finalize_chunking_result(
         extra_cost_usd=extra_cost_usd,
         latency_ms=latency_ms,
     )
+
+
+def derive_chunk_type(chunk: Chunk, strategy: ChunkingStrategy | None = None) -> str:
+    """
+    Derive the canonical ``chunks.chunk_type`` label for a chunk and strategy.
+
+    Respects explicit non-empty ``chunk.metadata["chunk_type"]`` first (such as
+    ``"transcript_topic"`` from ``TopicSegmentationChunker``), then maps budget
+    strategies deterministically to ``budget_parent``, ``budget_proposition``,
+    ``budget_segment``, or ``budget_component``.
+
+    :param chunk: Produced chunk whose metadata may carry ``chunk_type`` or ``level``.
+    :param strategy: Budget chunking strategy identifier, or None when unknown.
+
+    :return: Canonical ``chunks.chunk_type`` string.
+    """
+    # Respect explicit per-chunk types (e.g., TopicSegmentationChunker's "transcript_topic") before strategy defaults.
+    explicit = chunk.metadata.get("chunk_type")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    if strategy == "hierarchical" and chunk.metadata.get("level") == "parent":
+        return "budget_parent"
+    return _STRATEGY_CHUNK_TYPES.get(strategy, _DEFAULT_BUDGET_CHUNK_TYPE)
+
+
+def build_chunk_metadata(chunk: Chunk, strategy: ChunkingStrategy | None = None) -> dict[str, Any]:
+    """
+    Build a JSONB-ready chunk metadata dict without mutating ``chunk.metadata``.
+
+    Preserves ``chunk_id`` and ``token_count`` alongside existing filterable
+    attributes so Session 7 identifiers and ``parent_chunk_id`` references
+    survive persistence round-trips.
+
+    :param chunk: Produced chunk carrying filterable metadata.
+    :param strategy: Optional chunking strategy identifier to record.
+
+    :return: New metadata dictionary ready for JSONB persistence.
+    """
+    # Shallow-copy so downstream persistence enrichment never mutates caller-owned Chunk.metadata.
+    enriched = dict(chunk.metadata)
+    enriched["chunk_id"] = chunk.chunk_id
+    enriched["token_count"] = chunk.token_count
+    if strategy is not None:
+        enriched["strategy"] = strategy
+    return enriched

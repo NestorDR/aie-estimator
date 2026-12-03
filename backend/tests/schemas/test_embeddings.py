@@ -21,10 +21,9 @@ from aie_estimator.schemas.embeddings import (
     BudgetComponent,
     Chunk,
     ClientMetadata,
-    EmbeddedChunk,
+    EmbeddingConflictResponse,
     EmbeddingIngestRequest,
     EmbeddingIngestResponse,
-    EmbeddingIngestStats,
     HistoricalBudget,
 )
 
@@ -60,36 +59,40 @@ def test_curated_sample_budgets_validate_cleanly() -> None:
     THEN all 17 budgets and all 60 components pass strict validation.
     """
     raw_budgets = json.loads(_SAMPLE_BUDGETS_PATH.read_text(encoding="utf-8"))
-    request = EmbeddingIngestRequest(budgets=[HistoricalBudget.model_validate(item) for item in raw_budgets])
+    requests = [
+        EmbeddingIngestRequest(
+            source_path=f"data/samples/{item['budget_id']}.json",
+            content=HistoricalBudget.model_validate(item),
+        )
+        for item in raw_budgets
+    ]
 
-    assert len(request.budgets) == 17
-    assert sum(len(budget.components) for budget in request.budgets) == 60
+    assert len(requests) == 17
+    assert sum(len(req.content.components) for req in requests) == 60
+    assert all(req.document_type == "historical_budget" and req.strategy == "structural" for req in requests)
 
 
-def test_embedding_ingest_response_round_trip() -> None:
+def test_embedding_ingest_and_conflict_responses_round_trip() -> None:
     """
-    GIVEN valid EmbeddedChunk and EmbeddingIngestStats models
-    WHEN assembled into EmbeddingIngestResponse
+    GIVEN valid EmbeddingIngestResponse and EmbeddingConflictResponse models
+    WHEN instantiated with transactional metrics and conflict details
     THEN all fields serialize and retain expected values.
     """
-    chunk = EmbeddedChunk(
-        chunk_id="BUD-2024-001::AUTH-001",
-        text="[Project: API]\n\nComponent: Auth",
-        metadata={"budget_id": "BUD-2024-001"},
-        token_count=12,
-        embedding=[0.1, 0.2, 0.3],
+    response = EmbeddingIngestResponse(
+        document_id=42,
+        chunks_created=17,
+        embedding_dimension=1536,
+        ingestion_time_ms=1240,
     )
-    stats = EmbeddingIngestStats(
-        total_budgets=1,
-        total_chunks=1,
-        total_tokens=12,
-        estimated_cost_usd=0.00000024,
-    )
-    response = EmbeddingIngestResponse(chunks=[chunk], stats=stats)
+    conflict = EmbeddingConflictResponse(detail="Document already ingested", document_id=42)
 
-    assert len(response.chunks) == 1
-    assert response.chunks[0].embedding == [0.1, 0.2, 0.3]
-    assert response.stats.total_tokens == 12
+    assert response.model_dump() == {
+        "document_id": 42,
+        "chunks_created": 17,
+        "embedding_dimension": 1536,
+        "ingestion_time_ms": 1240,
+    }
+    assert conflict.model_dump() == {"detail": "Document already ingested", "document_id": 42}
 
 
 @pytest.mark.parametrize(
@@ -154,8 +157,18 @@ def test_embedding_ingest_response_round_trip() -> None:
         ),
         (
             EmbeddingIngestRequest,
-            {"budgets": []},
-            r"at least 1 item",
+            {"source_path": "   ", "content": _valid_budget_payload()},
+            r"at least 1 character",
+        ),
+        (
+            EmbeddingIngestRequest,
+            {"source_path": "data/budgets/b1.json", "document_type": "transcript", "content": _valid_budget_payload()},
+            r"Input should be",
+        ),
+        (
+            EmbeddingIngestRequest,
+            {"source_path": "data/budgets/b1.json", "content": _valid_budget_payload(), "extra": True},
+            r"Extra inputs are not permitted",
         ),
         (
             Chunk,
@@ -163,14 +176,14 @@ def test_embedding_ingest_response_round_trip() -> None:
             r"greater than or equal to 0",
         ),
         (
-            EmbeddedChunk,
-            {"chunk_id": "B::C", "text": "hello", "token_count": 1, "embedding": []},
-            r"at least 1 item",
+            EmbeddingIngestResponse,
+            {"document_id": 0, "chunks_created": 1, "embedding_dimension": 1536, "ingestion_time_ms": 10},
+            r"greater than or equal to 1",
         ),
         (
-            EmbeddingIngestStats,
-            {"total_budgets": 1, "total_chunks": 1, "total_tokens": 10, "estimated_cost_usd": -0.01},
-            r"greater than or equal to 0",
+            EmbeddingConflictResponse,
+            {"detail": "   ", "document_id": 1},
+            r"at least 1 character",
         ),
     ],
 )

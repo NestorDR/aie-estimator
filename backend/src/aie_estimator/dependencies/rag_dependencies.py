@@ -17,6 +17,8 @@ from aie_estimator.dependencies.common_dependencies import (
     get_openai_client,
     get_settings,
 )
+from aie_estimator.dependencies.persistence_dependencies import get_vector_store_repository
+from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.chunking.protocol import Chunker
 from aie_estimator.generation.rag.chunking.strategies.contextual_retrieval import ContextualRetrievalChunker
 from aie_estimator.generation.rag.chunking.strategies.hierarchical import HierarchicalChunker
@@ -25,6 +27,7 @@ from aie_estimator.generation.rag.chunking.strategies.recursive import Recursive
 from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticChunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.generation.rag.ingest_service import RagIngestService
 from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.settings import Settings
 from aie_estimator.utils.constants import PROVIDER_PREFIXES
@@ -87,3 +90,27 @@ def get_chunker_registry(
             ContextualRetrievalChunker(client=anthropic_client) if anthropic_client is not None else None
         ),
     }
+
+
+def get_rag_ingest_service(
+    repository: VectorStoreRepository = Depends(get_vector_store_repository),
+    chunker_registry: dict[ChunkingStrategy, Chunker | None] = Depends(get_chunker_registry),
+    embedder: OpenAIEmbedder | None = Depends(get_embedder),
+    settings: Settings = Depends(get_settings),
+) -> RagIngestService:
+    """
+    Construct the transactional ``RagIngestService`` bound to the active vector store repository.
+
+    :param repository: Atomic PostgreSQL + pgvector repository.
+    :param chunker_registry: Strategy-keyed chunker mapping.
+    :param embedder: Optional ``OpenAIEmbedder`` (``None`` when ``OPENAI_API_KEY`` is unset).
+    :param settings: Application settings providing ``embedding_model``.
+
+    :return: Configured ``RagIngestService`` instance.
+    """
+    return RagIngestService(
+        repository=repository,
+        chunker_registry=chunker_registry,
+        embedder=embedder,
+        embedding_model=settings.embedding_model,
+    )

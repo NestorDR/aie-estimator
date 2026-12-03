@@ -20,6 +20,9 @@ MAX_ERROR_MESSAGE_LENGTH: Final[int] = 2048
 STALE_JOB_ERROR_MESSAGE: Final[str] = "Job interrupted by application restart or shutdown."
 
 
+# region Models
+
+
 class JobStatus(StrEnum):
     """Lifecycle states for an ``ingestion_jobs`` record."""
 
@@ -44,6 +47,9 @@ class Job(BaseModel):
     error_message: str | None
     started_at: datetime
     finished_at: datetime | None
+
+
+# endregion Models
 
 
 JOB_TABLE: Final[Identifier] = Identifier("public", Job.__tablename__)

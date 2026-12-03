@@ -3,10 +3,10 @@
 Strict Pydantic v2 data contracts for the RAG embedding and chunking pipeline.
 
 Models historical component-based budgets (``HistoricalBudget``), structural
-chunks (``Chunk`` / ``EmbeddedChunk``), and HTTP ingest request/response
-envelopes. All contracts enforce ``extra="forbid"`` and closed domain literals
-so schema drift fails loudly at the API and chunking boundaries rather than
-leaking malformed keys into vector payloads or metadata filters.
+chunks (``Chunk``), and HTTP ingest request/response/conflict envelopes. All
+contracts enforce ``extra="forbid"`` and closed domain literals so schema drift
+fails loudly at the API and chunking boundaries rather than leaking malformed
+keys into vector payloads or metadata filters.
 """
 
 # --- Python Standard Library ---
@@ -26,6 +26,8 @@ ChunkingStrategy = Literal[
     "propositional",
     "contextual_retrieval",
 ]
+# Coupled 1:1 with EmbeddingIngestRequest.content: HistoricalBudget; documents.document_type in SQL is unconstrained text for future types.
+DocumentType = Literal["historical_budget"]
 
 
 class ClientMetadata(BaseModel):
@@ -102,15 +104,6 @@ class Chunk(BaseModel):
     token_count: int = Field(ge=0, description="Exact BPE token count of text.")
 
 
-class EmbeddedChunk(Chunk):
-    """Chunk enriched with its dense embedding vector."""
-
-    embedding: list[float] = Field(
-        min_length=1,
-        description="Dense embedding vector produced by the configured embedding model.",
-    )
-
-
 class ChunkingResult(BaseModel):
     """Immutable chunk list and per-call telemetry returned by a chunking strategy."""
 
@@ -131,35 +124,40 @@ class ChunkingResult(BaseModel):
 
 
 class EmbeddingIngestRequest(BaseModel):
-    """Request payload for embedding ingestion."""
+    """Single-document request payload for transactional embedding ingestion."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    budgets: list[HistoricalBudget] = Field(min_length=1, description="Historical budgets to chunk and embed.")
+    source_path: str = Field(min_length=1, description="Canonical unique source identifier for deduplication.")
+    document_type: DocumentType = Field(
+        default="historical_budget",
+        description="Document category persisted to public.documents.document_type.",
+    )
+    content: HistoricalBudget = Field(description="Historical budget document to chunk, embed, and persist.")
     strategy: ChunkingStrategy = Field(
         default="structural",
         description="Chunking strategy identifier resolved from the application chunker registry.",
     )
 
 
-class EmbeddingIngestStats(BaseModel):
-    """Aggregate token, count, and USD cost metrics for an embedding ingest call."""
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    total_budgets: int = Field(ge=0, description="Number of input budgets processed.")
-    total_chunks: int = Field(ge=0, description="Number of chunks generated and embedded.")
-    total_tokens: int = Field(ge=0, description="Total input tokens billed by the embeddings API.")
-    estimated_cost_usd: float = Field(ge=0.0, description="Estimated USD cost for the embedding call.")
-
-
 class EmbeddingIngestResponse(BaseModel):
-    """Response envelope containing vectorized chunks and aggregate ingest statistics."""
+    """Response envelope returned after atomic document and chunk persistence."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    chunks: list[EmbeddedChunk]
-    stats: EmbeddingIngestStats
+    document_id: int = Field(ge=1, description="Primary key of the persisted public.documents row.")
+    chunks_created: int = Field(ge=0, description="Number of chunks persisted in public.chunks.")
+    embedding_dimension: int = Field(ge=0, description="Vector dimensionality of the persisted embeddings.")
+    ingestion_time_ms: int = Field(ge=0, description="Total end-to-end ingestion duration in milliseconds.")
+
+
+class EmbeddingConflictResponse(BaseModel):
+    """HTTP 409 Conflict payload returned when ``source_path`` is already ingested."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    detail: str = Field(min_length=1, description="Human-readable conflict message.")
+    document_id: int = Field(ge=1, description="Existing public.documents.id for the colliding source_path.")
 
 
 class TranscriptMetadata(BaseModel):

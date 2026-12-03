@@ -1,46 +1,49 @@
 # src/aie_estimator/api/embeddings_router.py
 
 """
-POST /ingest
+POST /api/v1/embeddings/ingest
 
-Stateless chunk-and-embed endpoint: it chunks the submitted budgets, embeds every chunk in
-memory, and returns the vectors with token/cost statistics. Nothing is persisted, cached, or
-moderated; those concerns belong to the Session 8 vector store. Failures map to fixed generic
-messages so upstream error text never reaches the client.
+Transactional RAG ingestion endpoint: delegates single-document duplicate
+pre-checks, chunking, batch embedding, and atomic PostgreSQL + ``pgvector``
+persistence to ``RagIngestService``. Returns ``409 Conflict`` with top-level
+``detail`` and ``document_id`` on duplicate ``source_path`` and maps provider
+or database failures to sanitized ``503``/``502``/``500`` responses.
 """
 
 # --- Python Standard Library ---
-import time
 from typing import Final
 
 # --- Third Party Libraries ---
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from openai import APIError, RateLimitError
 from opentelemetry import trace
 from opentelemetry.trace import Span
+import psycopg
 import structlog
 
 # --- App modules ---
-from aie_estimator.dependencies import get_chunker_registry, get_embedder, get_settings
+from aie_estimator.dependencies import get_rag_ingest_service, get_settings
+from aie_estimator.foundation.persistence.repositories.vector_store import DuplicateDocumentError
+from aie_estimator.generation.rag.ingest_service import (
+    IngestServiceUnavailableError,
+    RagIngestService,
+)
 from aie_estimator.schemas.embeddings import (
     ChunkingStrategy,
-    EmbeddedChunk,
+    EmbeddingConflictResponse,
     EmbeddingIngestRequest,
     EmbeddingIngestResponse,
-    EmbeddingIngestStats,
 )
-from aie_estimator.foundation.llm.pricing import estimate_cost
-from aie_estimator.generation.rag.chunking.protocol import Chunker
-from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.settings import Settings
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 _TRACER: Final[trace.Tracer] = trace.get_tracer(__name__)
 
-_DETAIL_UNAVAILABLE: Final[str] = "Embedding service is not available."
-_DETAIL_CHUNKER_UNAVAILABLE: Final[str] = "Requested chunking strategy is not available."
+_DETAIL_DUPLICATE: Final[str] = "Document already ingested"
 _DETAIL_RATE_LIMITED: Final[str] = "Embedding service is rate limited. Retry later."
 _DETAIL_UPSTREAM_ERROR: Final[str] = "Embedding provider request failed."
+_DETAIL_DATABASE_UNAVAILABLE: Final[str] = "Database service unavailable"
 _DETAIL_UNEXPECTED: Final[str] = "Failed to generate embeddings."
 
 router = APIRouter(
@@ -50,12 +53,12 @@ router = APIRouter(
 
 
 def _failure(
-        span: Span,
-        reason: str,
-        strategy: ChunkingStrategy,
-        status_code: int,
-        detail: str,
-        exc: Exception | None = None,
+    span: Span,
+    reason: str,
+    strategy: ChunkingStrategy,
+    status_code: int,
+    detail: str,
+    exc: Exception | None = None,
 ) -> HTTPException:
     """
     Log and trace an ingest failure, then build the sanitized HTTP error to raise.
@@ -73,7 +76,7 @@ def _failure(
         log.error("embedding_ingest_failed", reason=reason, strategy=strategy)
     else:
         span.record_exception(exc)
-        # Truncated message: upstream errors can echo request payloads, so keep logs bounded.
+        # Truncated message: upstream/driver errors can echo request payloads, so keep logs bounded.
         log.error(
             "embedding_ingest_failed",
             reason=reason,
@@ -88,58 +91,69 @@ def _failure(
     "/ingest",
     response_model=EmbeddingIngestResponse,
     status_code=status.HTTP_200_OK,
-    summary="Chunk and embed historical budgets",
-    description="Chunk historical budgets per component, embed every chunk in memory, and return vectors with token and cost stats.",
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": EmbeddingConflictResponse,
+            "description": "Document already ingested",
+        },
+    },
+    summary="Chunk, embed, and persist a historical budget",
+    description="Chunk a historical budget, embed its chunks, and persist document and chunk rows atomically.",
 )
 async def ingest_embeddings(
-        request: EmbeddingIngestRequest,
-        chunker_registry: dict[ChunkingStrategy, Chunker | None] = Depends(get_chunker_registry),
-        embedder: OpenAIEmbedder | None = Depends(get_embedder),
-        settings: Settings = Depends(get_settings),
-) -> EmbeddingIngestResponse:
+    request: EmbeddingIngestRequest,
+    service: RagIngestService = Depends(get_rag_ingest_service),
+    settings: Settings = Depends(get_settings),
+) -> EmbeddingIngestResponse | JSONResponse:
     """
-    Chunk the submitted budgets, embed every chunk, and return vectors with aggregate statistics.
+    Chunk, embed, and atomically persist a single historical budget document.
 
-    :param request: Validated request carrying historical budgets and target chunking strategy.
-    :param chunker_registry: Mapping from strategy identifiers to ``Chunker`` implementations.
-    :param embedder: Async embedder, or ``None`` when ``OPENAI_API_KEY`` is unset.
+    :param request: Validated single-document ingest request.
+    :param service: Transactional ``RagIngestService`` wired via FastAPI DI.
     :param settings: Application settings providing the embedding model name.
 
-    :return: Embedded chunks and ``EmbeddingIngestStats``.
-    :raises HTTPException: 503 if the embedder is missing or rate limited, 502 on other
-        provider API errors, 500 on unexpected failures.
+    :return: ``EmbeddingIngestResponse`` on ``200 OK`` or ``JSONResponse`` on ``409 Conflict``.
+    :raises HTTPException: 503 if DB/embedder/chunker is unavailable or rate-limited, 502 on
+        upstream provider API errors, 500 on unexpected failures.
     """
-    started_at = time.perf_counter()
+    # Missing db_pool raises ConnectionError during DI resolution; server.py maps it to HTTP 503 before this body runs.
     with _TRACER.start_as_current_span("embeddings.ingest") as span:
-        span.set_attribute("embeddings.total_budgets", len(request.budgets))
+        span.set_attribute("embeddings.source_path", request.source_path)
+        span.set_attribute("embeddings.document_type", request.document_type)
         span.set_attribute("embeddings.strategy", request.strategy)
         span.set_attribute("embeddings.model", settings.embedding_model)
-        log.info("embedding_ingest_started", total_budgets=len(request.budgets), strategy=request.strategy)
-
-        # 503 (not 500): a missing API key is a deployment condition, not a server bug.
-        if embedder is None:
-            raise _failure(
-                span=span,
-                reason="embedder_unavailable",
-                strategy=request.strategy,
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=_DETAIL_UNAVAILABLE
-            )
-
-        chunker = chunker_registry[request.strategy]
-        if chunker is None:
-            raise _failure(
-                span=span,
-                reason="chunker_unavailable",
-                strategy=request.strategy,
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=_DETAIL_CHUNKER_UNAVAILABLE,
-            )
+        span.set_attribute("embeddings.budget_id", request.content.budget_id)
+        log.info(
+            "embedding_ingest_started",
+            source_path=request.source_path,
+            document_type=request.document_type,
+            strategy=request.strategy,
+            budget_id=request.content.budget_id,
+        )
 
         try:
-            chunking_result = await chunker.chunk(request.budgets)
-            chunks = chunking_result.chunks
-            vectors = await embedder.embed_many([chunk.text for chunk in chunks])
+            result = await service.ingest(request)
+        except DuplicateDocumentError as e:
+            span.set_attribute("embeddings.duplicate_document_id", e.document_id)
+            log.info(
+                "embedding_ingest_duplicate",
+                source_path=request.source_path,
+                document_id=e.document_id,
+                strategy=request.strategy,
+            )
+            # JSONResponse (not HTTPException) emits top-level {"detail", "document_id"} matching s08.0 Step 4.
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={"detail": _DETAIL_DUPLICATE, "document_id": e.document_id},
+            )
+        except IngestServiceUnavailableError as e:
+            raise _failure(
+                span=span,
+                reason=e.reason,
+                strategy=request.strategy,
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=e.detail,
+            ) from e
         # RateLimitError subclasses APIError, so it must be caught first to map to 503 instead of 502.
         except RateLimitError as e:
             raise _failure(
@@ -148,7 +162,7 @@ async def ingest_embeddings(
                 strategy=request.strategy,
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=_DETAIL_RATE_LIMITED,
-                exc=e
+                exc=e,
             ) from e
         except APIError as e:
             raise _failure(
@@ -157,7 +171,17 @@ async def ingest_embeddings(
                 strategy=request.strategy,
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=_DETAIL_UPSTREAM_ERROR,
-                exc=e
+                exc=e,
+            ) from e
+        # Catch psycopg.Error before Exception so DB outages return 503 and still record on the span.
+        except psycopg.Error as e:
+            raise _failure(
+                span=span,
+                reason="database_error",
+                strategy=request.strategy,
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_DETAIL_DATABASE_UNAVAILABLE,
+                exc=e,
             ) from e
         except Exception as e:
             raise _failure(
@@ -166,35 +190,23 @@ async def ingest_embeddings(
                 strategy=request.strategy,
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=_DETAIL_UNEXPECTED,
-                exc=e
+                exc=e,
             ) from e
 
-        # Local tiktoken count: embed_many returns vectors only, so this can differ slightly from billed tokens.
-        total_tokens = sum(chunk.token_count for chunk in chunks)
-        # estimate_cost returns None for models absent from the pricing catalog.
-        embedding_cost_usd = estimate_cost(settings.embedding_model, total_tokens, 0) or 0.0
-        # Include auxiliary chunking API cost (0.0 for deterministic strategies, > 0.0 for LLM/semantic chunkers).
-        estimated_cost_usd = embedding_cost_usd + chunking_result.extra_cost_usd
-        stats = EmbeddingIngestStats(
-            total_budgets=len(request.budgets),
-            total_chunks=len(chunks),
-            total_tokens=total_tokens,
-            estimated_cost_usd=estimated_cost_usd,
-        )
-        span.set_attribute("embeddings.total_chunks", stats.total_chunks)
-        span.set_attribute("embeddings.total_tokens", stats.total_tokens)
-        span.set_attribute("embeddings.estimated_cost_usd", stats.estimated_cost_usd)
+        response = result.response
+        span.set_attribute("embeddings.document_id", response.document_id)
+        span.set_attribute("embeddings.chunks_created", response.chunks_created)
+        span.set_attribute("embeddings.embedding_dimension", response.embedding_dimension)
+        span.set_attribute("embeddings.ingestion_time_ms", response.ingestion_time_ms)
+        span.set_attribute("embeddings.total_tokens", result.total_tokens)
+        span.set_attribute("embeddings.estimated_cost_usd", result.estimated_cost_usd)
         log.info(
             "embedding_ingest_completed",
+            source_path=request.source_path,
+            document_type=request.document_type,
             strategy=request.strategy,
-            **stats.model_dump(),
-            latency_ms=round((time.perf_counter() - started_at) * 1000, 1),
+            **response.model_dump(),
+            total_tokens=result.total_tokens,
+            estimated_cost_usd=result.estimated_cost_usd,
         )
-        # strict=True: embed_many must return exactly one vector per chunk, in order.
-        return EmbeddingIngestResponse(
-            chunks=[
-                EmbeddedChunk(**chunk.model_dump(), embedding=vector)
-                for chunk, vector in zip(chunks, vectors, strict=True)
-            ],
-            stats=stats,
-        )
+        return response

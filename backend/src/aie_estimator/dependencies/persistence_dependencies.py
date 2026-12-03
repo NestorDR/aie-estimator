@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from aie_estimator.foundation.persistence.repositories.jobs import JobsRepository
 from aie_estimator.foundation.persistence.repositories.mappings import MappingsRepository
 from aie_estimator.foundation.persistence.repositories.quarantine import QuarantinedRecordsRepository
+from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 
 
 def get_db_pool(request: Request) -> AsyncConnectionPool:
@@ -68,3 +69,16 @@ def get_quarantined_records_repository(
     :return: Configured QuarantinedRecordsRepository instance.
     """
     return QuarantinedRecordsRepository(pool)
+
+
+def get_vector_store_repository(
+    pool: AsyncConnectionPool = Depends(get_db_pool),
+) -> VectorStoreRepository:
+    """
+    Construct a VectorStoreRepository bound to the active PostgreSQL connection pool.
+
+    :param pool: Active AsyncConnectionPool resolved from application state.
+
+    :return: Configured VectorStoreRepository instance.
+    """
+    return VectorStoreRepository(pool)
