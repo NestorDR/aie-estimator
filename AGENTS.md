@@ -17,14 +17,14 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
 
 ### Specific Code Rules
 - **First line of modules**: Each Python module under `backend/` must start with its path relative to `backend/` inside a comment (e.g., `# src/aie_estimator/api/estimations_router.py`).
-- **Top-level imports**: Imports MUST be at the top of the module separated in three groups with a blank line between each group, in the order: `# --- Python Standard Library ---`; `# --- Third Party Libraries ---`; `# --- App modules ---`. If any of the groups are empty, remove the corresponding separator heading `# --- ... ---`.
+- **Top-level imports**: Imports must be at the top of the module separated in three groups with a blank line between each group, in the order: `# --- Python Standard Library ---`; `# --- Third Party Libraries ---`; `# --- App modules ---`. If any of the groups are empty, remove the corresponding separator heading `# --- ... ---`.
 - **Package `__init__.py` and Re-export Policy**:
   - **Default to Minimal/Empty `__init__.py`**: Internal subpackages (`api`, `schemas`, `foundation/prompts`, `generation/rag`, `utils`, etc.) must keep their `__init__.py` empty (containing only the required module path comment). Do not add blanket convenience re-exports. Consumers must import symbols directly from the concrete module (e.g., `from aie_estimator.schemas.estimations import EstimationRequest`).
   - **Intentional Facades Only**: Re-exports in `__init__.py` are strictly reserved for packages designed as intentional public facades that encapsulate internal subpackage complexity (e.g., `foundation.llm` exporting only `call_llm` and `GenerationOptions`).
-  - **No Out-of-Package Re-exports**: An `__init__.py` must NEVER re-export symbols defined outside its own package directory (e.g., do not re-export `model_catalog` or `exceptions` from `foundation/llm/__init__.py`).
+  - **No Out-of-Package Re-exports**: An `__init__.py` must never re-export symbols defined outside its own package directory (e.g., do not re-export `model_catalog` or `exceptions` from `foundation/llm/__init__.py`).
   - **Redundant Alias Syntax**: When re-exporting symbols in a facade `__init__.py`, always use redundant aliasing (`from path import Symbol as Symbol`) instead of `__all__` lists to explicitly mark public symbols for type checkers.
   - **Submodule Imports**: Submodules can be imported directly from their package namespace (e.g., `from aie_estimator.api import estimations_router, health_router`) without requiring redundant alias renaming.
-- **Constants**: Constants MUST be named in `UPPER_CASE_WITH_UNDERSCORES` (e.g., `MAX_ITERATIONS = 100`) and declared with `Final` from `typing`. This applies to constants regardless of their type: built-ins (str, int, float, bool, None), collections (list, tuple, dict, set), and other objects. Internal constants MUST start with an underscore and be named in `_UPPER_CASE_WITH_UNDERSCORES` (e.g., `_INTERNAL_CONSTANT = 1`).
+- **Constants**: Constants must be named in `UPPER_CASE_WITH_UNDERSCORES` (e.g., `MAX_ITERATIONS = 100`) and declared with `Final` from `typing`. This applies to constants regardless of their type: built-ins (str, int, float, bool, None), collections (list, tuple, dict, set), and other objects. Internal constants MUST start with an underscore and be named in `_UPPER_CASE_WITH_UNDERSCORES` (e.g., `_INTERNAL_CONSTANT = 1`).
 - **String quotes**: Use double quotes (`"..."`) for all string literals and f-strings by default. Use single quotes (`'...'`) only when they avoid escaping apostrophes or improve readability.
 - **Self-Descriptive Names**: Prefer clear and self-descriptive names; avoid acronyms and abbreviations.
 - **Exception variable naming**: Name caught exceptions `e` in `except` clauses (`except SomeError as e:`), rather than `exc`, `err`, or `ex`, unless an inner nested `except` block requires disambiguation.
@@ -37,9 +37,9 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
   - Deduplicate with `@pytest.mark.parametrize` to consolidate symmetric or complementary test functions into single parameterized test functions.
   - Functions across test modules must include explicit type hints.
   - **Mocking target policy**: Always patch objects where they are looked up, not where they are defined.
-  - **Pytest Configuration Policy (`addopts`)**: `backend/pyproject.toml` (`tool.pytest.ini_options.addopts`) MUST NEVER include `--cov-fail-under`.
+  - **Pytest Configuration Policy (`addopts`)**: `backend/pyproject.toml` (`tool.pytest.ini_options.addopts`) must never include `--cov-fail-under`.
   - **Single Test File Runs**: Execute directly with `rtk uv --directory backend run pytest tests/path/to/test_file.py` (which reports local coverage without whole-suite threshold failures) or append `--no-cov` for zero-overhead iterative feedback.
-  - **Full Regression Runs**: The 85% coverage gate (`--cov-fail-under=85`) MUST be passed as an explicit CLI flag (e.g., `rtk uv --directory backend run pytest --cov-fail-under=85`) or via `backend/auto/test.cmd`. Never embed this threshold in `backend/pyproject.toml`.
+  - **Full Regression Runs**: The 85% coverage gate (`--cov-fail-under=85`) must be passed as an explicit CLI flag (e.g., `rtk uv --directory backend run pytest --cov-fail-under=85`) or via `backend/auto/test.cmd`. Never embed this threshold in `backend/pyproject.toml`.
 
 ## 4. Comments and Documentation
 - **Preservation**: Do not delete existing comments unless the associated code is modified or deleted. When modifying commented code, update the comments to match the new behavior.
@@ -54,7 +54,6 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
 
 ## 5. Developer Workflows and CLI Commands
 - **Forbidden Commands**:
-  - Never execute `.cmd` or `.ps1` scripts inside `auto/` or `backend/auto/`. These are reserved for manual developer execution.
   - Never install, add, upgrade, or remove libraries (e.g., `uv add`, `uv remove`, `uv pip install`, `pip install`) on your own. Stop and ask the user to approve the installation. In the request, give the following:
     - The package name and the version constraint, if one is needed.
     - The reason the dependency is required.
