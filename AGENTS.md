@@ -37,6 +37,7 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
   - Deduplicate with `@pytest.mark.parametrize` to consolidate symmetric or complementary test functions into single parameterized test functions.
   - Functions across test modules must include explicit type hints.
   - **Mocking target policy**: Always patch objects where they are looked up, not where they are defined.
+  - **Uniform mocking style**: Use one consistent mocking or stubbing style across the entire test suite (especially for the same collaborator or boundary) to keep cognitive load low. When a new test requires a richer stub (e.g., recording state transitions), share and reuse it across affected tests instead of mixing `MagicMock` boilerplate with custom stub classes.
   - **Pytest Configuration Policy (`addopts`)**: `backend/pyproject.toml` (`tool.pytest.ini_options.addopts`) must never include `--cov-fail-under`.
   - **Single Test File Runs**: Execute directly with `rtk uv --directory backend run pytest tests/path/to/test_file.py` (which reports local coverage without whole-suite threshold failures) or append `--no-cov` for zero-overhead iterative feedback.
   - **Full Regression Runs**: The 85% coverage gate (`--cov-fail-under=85`) must be passed as an explicit CLI flag (e.g., `rtk uv --directory backend run pytest --cov-fail-under=85`) or via `backend/auto/test.cmd`. Never embed this threshold in `backend/pyproject.toml`.
