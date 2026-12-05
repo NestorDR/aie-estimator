@@ -5,8 +5,8 @@ Async raw-SQL repository for ``public.documents`` and ``public.chunks`` vector p
 
 Owns single-transaction atomic document + chunk writes, race-safe ``source_path`` conflict
 detection via ``INSERT ... ON CONFLICT DO NOTHING RETURNING``, explicit ``pgvector.Vector``
-parameter binding, and sequential-scan cosine-distance (``<=>``) retrieval aligned with future
-``vector_cosine_ops`` HNSW indexing.
+chunk persistence, and ``pgvector.HalfVector`` cosine-distance (``<=>``) retrieval aligned with
+the ``halfvec_cosine_ops`` HNSW expression index.
 """
 
 # --- Python Standard Library ---
@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, ClassVar, Final
 
 # --- Third Party Libraries ---
-from pgvector import Vector
+from pgvector import HalfVector, Vector
 from psycopg.rows import class_row
 from psycopg.sql import SQL, Composed, Identifier
 from psycopg.types.json import Jsonb
@@ -100,13 +100,13 @@ _INSERT_CHUNK_SQL: Final[Composed] = SQL(
     "VALUES (%s, %s, %s, %s, %s);"
 ).format(chunks_table=CHUNKS_TABLE)
 
-# Single-expression ORDER BY preserves future HNSW Index Scan eligibility (adding a tie-breaker like id ASC would force a Sort).
-# WHERE embedding IS NOT NULL excludes deferred-embedding rows; query_vector is bound twice (SELECT distance + ORDER BY).
+# Single-expression ORDER BY matches ix_chunks_embedding_hnsw_halfvec_cosine for HNSW Index Scan eligibility.
+# WHERE embedding IS NOT NULL excludes deferred-embedding rows; query_halfvec is bound twice (SELECT distance + ORDER BY).
 _SEARCH_CHUNKS_COSINE_SQL: Final[Composed] = SQL(
-    "SELECT id, document_id, chunk_type, content, metadata, embedding <=> %s AS distance "
+    "SELECT id, document_id, chunk_type, content, metadata, (embedding::halfvec(1536)) <=> %s AS distance "
     "FROM {chunks_table} "
     "WHERE embedding IS NOT NULL "
-    "ORDER BY embedding <=> %s ASC "
+    "ORDER BY (embedding::halfvec(1536)) <=> %s ASC "
     "LIMIT %s;"
 ).format(chunks_table=CHUNKS_TABLE)
 
@@ -238,9 +238,10 @@ class VectorStoreRepository:
         if len(query_vector) != EMBEDDING_DIMENSIONS:
             raise ValueError(f"query_vector must have {EMBEDDING_DIMENSIONS} dimensions, got {len(query_vector)}.")
 
-        vector_param = Vector(query_vector)
+        # Bind HalfVector so PostgreSQL matches the (embedding::halfvec(1536)) expression index instead of falling back to Seq Scan.
+        query_halfvec = HalfVector(query_vector)
         async with self._pool.connection() as conn, conn.cursor(row_factory=class_row(ChunkMatch)) as cur:
-            await cur.execute(_SEARCH_CHUNKS_COSINE_SQL, (vector_param, vector_param, k))
+            await cur.execute(_SEARCH_CHUNKS_COSINE_SQL, (query_halfvec, query_halfvec, k))
             matches = await cur.fetchall()
 
         log.info("vector_chunks_searched", k=k, results_count=len(matches))

@@ -3,10 +3,10 @@
 """
 Opt-in live PostgreSQL end-to-end integration tests.
 
-Verifies idempotent SQL migrations (0001-0003), FastAPI ingestion job lifecycle
+Verifies idempotent SQL migrations (0001-0004), FastAPI ingestion job lifecycle
 (POST /runs -> GET /jobs/{job_id}), quarantine upserts, hashed pseudonym mapping
 persistence with source_names provenance, GDPR Article 17 CLI erasure, and
-pgvector extension/schema/pool codecs against a running estimator-postgres container.
+pgvector extension/schema/HNSW halfvec index/pool codecs against a running estimator-postgres container.
 """
 
 # --- Python Standard Library ---
@@ -139,7 +139,7 @@ def test_live_postgres_pgvector_schema(
     """
     GIVEN a running pgvector/pgvector:pg17 instance configured in .env.dev
     WHEN migrations run
-    THEN vector extension, documents/chunks columns, 4 non-vector indexes, and 0 vector indexes exist.
+    THEN vector extension, documents/chunks columns, 4 relational/JSONB indexes, and the HNSW halfvec cosine index exist.
 
     :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
     """
@@ -181,15 +181,22 @@ def test_live_postgres_pgvector_schema(
                 "WHERE schemaname = 'public' AND tablename IN ('documents', 'chunks');"
             ).fetchall()
         )
-        assert {"ix_documents_source_path", "ix_chunks_document_id", "ix_chunks_chunk_type", "ix_chunks_metadata_gin"}.issubset(
-            indexes.keys()
-        )
+        assert {
+            "ix_documents_source_path",
+            "ix_chunks_document_id",
+            "ix_chunks_chunk_type",
+            "ix_chunks_metadata_gin",
+            "ix_chunks_embedding_hnsw_halfvec_cosine",
+        }.issubset(indexes.keys())
         assert "UNIQUE INDEX" in indexes["ix_documents_source_path"]
         assert "USING gin" in indexes["ix_chunks_metadata_gin"]
-        for name, indexdef in indexes.items():
-            lowered = indexdef.lower()
-            assert "using hnsw" not in lowered and "using ivfflat" not in lowered, f"Unexpected vector index: {name}"
-            assert "(embedding" not in lowered, f"Unexpected embedding index: {name}"
+        hnsw_def = indexes["ix_chunks_embedding_hnsw_halfvec_cosine"].lower()
+        assert "using hnsw" in hnsw_def
+        assert "halfvec(1536)" in hnsw_def
+        assert "halfvec_cosine_ops" in hnsw_def
+        assert "m='16'" in hnsw_def
+        assert "ef_construction='200'" in hnsw_def
+        assert " where " not in hnsw_def
 
 
 @pytest.mark.anyio

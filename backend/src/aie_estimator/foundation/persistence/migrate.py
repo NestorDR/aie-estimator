@@ -1,5 +1,13 @@
 # src/aie_estimator/foundation/persistence/migrate.py
 
+"""
+Versioned raw-SQL migration runner for PostgreSQL schema evolution.
+
+Applies ordered ``.sql`` delta scripts atomically inside transactions by default, with opt-in
+autocommit execution (``-- migrate: no-transaction``) for non-transactional DDL such as
+``CREATE INDEX CONCURRENTLY``.
+"""
+
 # --- Python Standard Library ---
 from importlib import resources
 from typing import Final
@@ -15,6 +23,7 @@ from aie_estimator.settings import get_settings
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
 _MIGRATIONS_PACKAGE: Final[str] = "aie_estimator.foundation.persistence.migrations"
+_NO_TRANSACTION_DIRECTIVE: Final[str] = "-- migrate: no-transaction"
 
 _CREATE_SCHEMA_MIGRATIONS_SQL: Final[str] = """
 CREATE TABLE IF NOT EXISTS public.schema_migrations
@@ -64,9 +73,21 @@ def apply_migrations(conn_kwargs: dict[str, str | int]) -> list[str]:
             log.info("migration_started", total_scripts=len(scripts), pending_count=len(pending))
 
             for version, sql in pending:
-                with conn.transaction():
-                    conn.execute(sql)
-                    conn.execute(_INSERT_MIGRATION_SQL, (version,))
+                is_no_tx = any(line.strip().lower() == _NO_TRANSACTION_DIRECTIVE for line in sql.splitlines())
+                if is_no_tx:
+                    # psycopg 3 permits toggling autocommit because the preceding transaction() left conn IDLE.
+                    # Non-transactional scripts must remain a single statement so PostgreSQL does not open an implicit tx block.
+                    conn.autocommit = True
+                    try:
+                        conn.execute(sql)
+                        conn.execute(_INSERT_MIGRATION_SQL, (version,))
+                    finally:
+                        # Always restore transactional mode even if DDL fails before subsequent migrations run.
+                        conn.autocommit = False
+                else:
+                    with conn.transaction():
+                        conn.execute(sql)
+                        conn.execute(_INSERT_MIGRATION_SQL, (version,))
                 applied_now.append(version)
                 log.info("migration_applied", version=version)
 

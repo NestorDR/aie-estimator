@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 # --- Third Party Libraries ---
-from pgvector import Vector
+from pgvector import HalfVector, Vector
 from psycopg.types.json import Jsonb
 import pytest
 
@@ -227,11 +227,11 @@ async def test_persist_document_rolls_back_transaction_when_chunk_insert_fails()
 
 
 @pytest.mark.anyio
-async def test_search_by_cosine_distance_binds_vector_and_returns_matches() -> None:
+async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> None:
     """
     GIVEN a 1536-dimensional query vector and k >= 1
     WHEN search_by_cosine_distance is awaited
-    THEN it binds pgvector.Vector parameters, orders by cosine distance <=>, and returns ChunkMatch rows.
+    THEN it binds pgvector.HalfVector parameters against (embedding::halfvec(1536)) <=> %s and returns ChunkMatch rows.
     """
     expected = [
         ChunkMatch(
@@ -254,11 +254,10 @@ async def test_search_by_cosine_distance_binds_vector_and_returns_matches() -> N
     cursor.execute.assert_awaited_once()
     sql_query, params = cursor.execute.await_args.args
     sql_text = sql_query.as_string(None)
-    assert "embedding <=> %s" in sql_text
-    assert "ORDER BY embedding <=> %s ASC" in sql_text
-    assert "HALFVEC" not in sql_text
-    assert isinstance(params[0], Vector)
-    assert isinstance(params[1], Vector)
+    assert "(embedding::halfvec(1536)) <=> %s" in sql_text
+    assert "ORDER BY (embedding::halfvec(1536)) <=> %s ASC" in sql_text
+    assert isinstance(params[0], HalfVector)
+    assert isinstance(params[1], HalfVector)
     assert params[2] == 3
 
 
