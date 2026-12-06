@@ -29,6 +29,7 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
 - **Self-Descriptive Names**: Prefer clear and self-descriptive names; avoid acronyms and abbreviations.
 - **Public OpenAPI / Schema Security Hygiene**: Pydantic `Field(description=...)` strings and FastAPI route/model docstrings exposed in public OpenAPI specs must describe domain semantics only—never reveal internal database schemas, table names, column names, or JSONB/storage paths.
 - **Direct Attributes Over Trivial `@property` Getters**: Do not wrap simple attributes in pass-through `@property` getters (`return self._x`) with no logic or validation; expose a direct public attribute (annotated with `Final` when read-only) instead.
+- **Single Validation Boundary**: Validate configuration and request bounds once at the entry boundary (`Settings` or Pydantic request schemas); do not duplicate range/enum guards or `MIN_*`/`MAX_*` constants inside internal repositories or services.
 - **Exception variable naming**: Name caught exceptions `e` in `except` clauses (`except SomeError as e:`), rather than `exc`, `err`, or `ex`, unless an inner nested `except` block requires disambiguation.
 - **Package and Build System**: Backend dependencies and build backend are managed via `backend/pyproject.toml` using `uv_build` (`requires = ["uv_build>=0.13.1,<0.14.0"]`).
 - **Traceability**: Respect names already in use and do not break traceability with the original code. Do not assume unsolicited changes.
