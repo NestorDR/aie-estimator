@@ -237,7 +237,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
     """
     GIVEN a 1536-dimensional query vector, k >= 1, and no active filters
     WHEN search_by_cosine_distance is awaited
-    THEN it queries chunks INNER JOIN documents without SET LOCAL and returns ChunkMatch rows.
+    THEN it sets transaction-local HNSW GUCs via parameterized set_config, queries chunks INNER JOIN documents, and returns ChunkMatch rows.
     """
     expected = [
         ChunkMatch(
@@ -260,8 +260,13 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
 
     assert matches == expected
     assert pool.rollback_flags == [False]
-    assert len(pool.executed) == 1
-    sql_query, params = pool.executed[0]
+    assert len(pool.executed) == 2
+    guc_sql, guc_params = pool.executed[0]
+    assert "set_config('hnsw.ef_search', %(ef_search)s, true)" in guc_sql.as_string(None)
+    assert "set_config('hnsw.iterative_scan', %(iterative_scan)s, true)" in guc_sql.as_string(None)
+    assert guc_params == {"ef_search": "40", "iterative_scan": "off"}
+
+    sql_query, params = pool.executed[1]
     sql_text = sql_query.as_string(None)
     assert 'INNER JOIN "public"."documents" d ON d.id = c.document_id' in sql_text
     assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s" in sql_text
@@ -276,6 +281,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
     assert search_logs[0]["has_filters"] is False
     assert search_logs[0]["filter_count"] == 0
     assert search_logs[0]["iterative_scan"] == "off"
+    assert search_logs[0]["ef_search"] == 40
 
 
 @pytest.mark.anyio
@@ -283,7 +289,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     """
     GIVEN SearchFilters exercising column equality, document JSONB @>, and year range bounds
     WHEN search_by_cosine_distance is awaited with iterative_scan='strict_order'
-    THEN SET LOCAL runs in a transaction, jsonb_typeof guards year once, params bind in order, and logs omit values.
+    THEN set_config runs in a transaction, jsonb_typeof guards year once, params bind in order, and logs omit values.
     """
     filters = SearchFilters(
         document_type="historical_budget",
@@ -307,8 +313,10 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
 
-    set_local_sql = pool.executed[0][0].as_string(None)
-    assert set_local_sql == "SET LOCAL hnsw.iterative_scan = 'strict_order';"
+    set_config_sql, set_config_params = pool.executed[0]
+    assert "set_config('hnsw.ef_search'" in set_config_sql.as_string(None)
+    assert "set_config('hnsw.iterative_scan'" in set_config_sql.as_string(None)
+    assert set_config_params == {"ef_search": "40", "iterative_scan": "strict_order"}
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
@@ -339,6 +347,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     assert search_logs[0]["has_filters"] is True
     assert search_logs[0]["filter_count"] == 6
     assert search_logs[0]["iterative_scan"] == "strict_order"
+    assert search_logs[0]["ef_search"] == 40
     serialized_logs = str(logs)
     for secret_value in ("finance", "Python"):
         assert secret_value not in serialized_logs
@@ -346,25 +355,27 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("iterative_scan", "expected_set_local"),
+    ("iterative_scan", "ef_search", "expected_guc_params"),
     [
-        ("strict_order", "SET LOCAL hnsw.iterative_scan = 'strict_order';"),
-        ("relaxed_order", "SET LOCAL hnsw.iterative_scan = 'relaxed_order';"),
-        ("off", None),
+        ("strict_order", 40, {"ef_search": "40", "iterative_scan": "strict_order"}),
+        ("relaxed_order", 100, {"ef_search": "100", "iterative_scan": "relaxed_order"}),
+        ("off", 10, {"ef_search": "10", "iterative_scan": "off"}),
     ],
     ids=["strict-order", "relaxed-order", "off"],
 )
-async def test_search_by_cosine_distance_iterative_scan_modes(
+async def test_search_by_cosine_distance_iterative_scan_and_ef_search_modes(
     iterative_scan: IterativeScanMode,
-    expected_set_local: str | None,
+    ef_search: int,
+    expected_guc_params: dict[str, str],
 ) -> None:
     """
-    GIVEN an active filter and a configured iterative_scan mode
+    GIVEN an active filter, iterative_scan mode, and ef_search value
     WHEN search_by_cosine_distance is awaited
-    THEN SET LOCAL runs inside the transaction for strict_order/relaxed_order and is skipped for off.
+    THEN parameterized set_config runs unconditionally inside the transaction with stringified ef_search and iterative_scan.
 
     :param iterative_scan: Configured HNSW iterative scan mode.
-    :param expected_set_local: Expected SET LOCAL statement, or None when skipped.
+    :param ef_search: Configured HNSW ef_search beam width.
+    :param expected_guc_params: Expected bind parameters passed to set_config.
     """
     pool = _RecordingAsyncPool(fetchall_result=[])
 
@@ -373,14 +384,13 @@ async def test_search_by_cosine_distance_iterative_scan_modes(
         k=5,
         filters=SearchFilters(year_min=2024, year_max=2024),
         iterative_scan=iterative_scan,
+        ef_search=ef_search,
     )
 
     assert pool.rollback_flags == [False]
-    if expected_set_local is None:
-        assert len(pool.executed) == 1
-    else:
-        assert len(pool.executed) == 2
-        assert pool.executed[0][0].as_string(None) == expected_set_local
+    assert len(pool.executed) == 2
+    assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
+    assert pool.executed[0][1] == expected_guc_params
 
 
 @pytest.mark.anyio
@@ -409,18 +419,10 @@ async def test_search_by_cosine_distance_iterative_scan_modes(
         (lambda repo: repo.search_by_cosine_distance([0.1] * 1536, k=0), r"k must be >= 1"),
         (lambda repo: repo.search_by_cosine_distance([], k=5), r"1536 dimensions"),
         (lambda repo: repo.search_by_cosine_distance([0.1] * 3, k=5), r"1536 dimensions"),
-        (
-            lambda repo: repo.search_by_cosine_distance([0.1] * 1536, k=5, iterative_scan="bogus"),  # type: ignore[arg-type]
-            r"Unsupported iterative_scan mode",
-        ),
         (lambda repo: repo.search_hybrid("   ", [0.1] * 1536, k=5), r"query_text cannot be empty"),
         (lambda repo: repo.search_hybrid("FHIR", [0.1] * 1536, k=0), r"k must be >= 1"),
         (lambda repo: repo.search_hybrid("FHIR", [], k=5), r"1536 dimensions"),
         (lambda repo: repo.search_hybrid("FHIR", [0.1] * 3, k=5), r"1536 dimensions"),
-        (
-            lambda repo: repo.search_hybrid("FHIR", [0.1] * 1536, k=5, iterative_scan="bogus"),  # type: ignore[arg-type]
-            r"Unsupported iterative_scan mode",
-        ),
     ],
     ids=[
         "find_blank_path",
@@ -429,12 +431,10 @@ async def test_search_by_cosine_distance_iterative_scan_modes(
         "search_bad_k",
         "search_empty_vec",
         "search_bad_dims",
-        "search_bad_iterative_scan",
         "hybrid_blank_query",
         "hybrid_bad_k",
         "hybrid_empty_vec",
         "hybrid_bad_dims",
-        "hybrid_bad_iterative_scan",
     ],
 )
 async def test_vector_store_validation_guards_fail_before_pool_access(
@@ -468,7 +468,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     """
     GIVEN a non-blank query_text, 1536-dim query_vector, and no active filters
     WHEN search_hybrid is awaited
-    THEN a single-CTE RRF query executes inside a transaction without SET LOCAL and emits PII-safe telemetry.
+    THEN parameterized set_config and a single-CTE RRF query execute inside a transaction and emit PII-safe telemetry.
 
     :param k: Requested top-k result count.
     :param expected_candidate_limit: Expected per-leg candidate limit max(k * 4, 20).
@@ -496,8 +496,11 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
 
     assert matches == expected
     assert pool.rollback_flags == [False]
-    assert len(pool.executed) == 1
-    search_sql, params = pool.executed[0]
+    assert len(pool.executed) == 2
+    assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
+    assert pool.executed[0][1] == {"ef_search": "40", "iterative_scan": "off"}
+
+    search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
     assert "plainto_tsquery('english', %(query_text)s)" in sql_text
     assert "to_tsvector('english', c.content) @@ query_ts.q" in sql_text
@@ -519,6 +522,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     assert search_logs[0]["k"] == k
     assert search_logs[0]["has_filters"] is False
     assert search_logs[0]["iterative_scan"] == "off"
+    assert search_logs[0]["ef_search"] == 40
     assert "HL7 FHIR R4" not in str(logs)
 
 
@@ -526,8 +530,8 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
 async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterative_scan() -> None:
     """
     GIVEN active SearchFilters across typed columns, JSONB @>, and year bounds
-    WHEN search_hybrid is awaited with iterative_scan='relaxed_order'
-    THEN SET LOCAL runs in the transaction, both CTE legs bind identical filter predicates, and logs omit filter values.
+    WHEN search_hybrid is awaited with iterative_scan='relaxed_order' and ef_search=80
+    THEN set_config runs in the transaction, both CTE legs bind identical filter predicates, and logs omit filter values.
     """
     filters = SearchFilters(
         document_type="historical_budget",
@@ -546,11 +550,13 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
             k=5,
             filters=filters,
             iterative_scan="relaxed_order",
+            ef_search=80,
         )
 
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
-    assert pool.executed[0][0].as_string(None) == "SET LOCAL hnsw.iterative_scan = 'relaxed_order';"
+    assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
+    assert pool.executed[0][1] == {"ef_search": "80", "iterative_scan": "relaxed_order"}
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)

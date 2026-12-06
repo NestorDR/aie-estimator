@@ -84,6 +84,7 @@ async def search_chunks(
         span.set_attribute("search.k", request.k)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
+        span.set_attribute("search.ef_search", retriever.ef_search)
         span.set_attribute("search.has_filters", has_filters)
         span.set_attribute("search.filter_count", filter_count)
         span.set_attribute("search.filter_fields", filter_fields)

@@ -78,6 +78,7 @@ async def test_semantic_retriever_embeds_query_and_maps_ranked_matches() -> None
         k=5,
         filters=None,
         iterative_scan="strict_order",
+        ef_search=40,
     )
     assert response.query == "OAuth2 API"
     assert response.k == 5
@@ -134,8 +135,10 @@ async def test_semantic_retriever_forwards_filters_and_iterative_scan() -> None:
         repository=repository,
         embedder=embedder,
         iterative_scan="relaxed_order",
+        ef_search=100,
     )
     assert retriever.iterative_scan == "relaxed_order"
+    assert retriever.ef_search == 100
     response = await retriever.search(query="Banking API", k=3, filters=filters)
 
     assert response.results == []
@@ -144,6 +147,7 @@ async def test_semantic_retriever_forwards_filters_and_iterative_scan() -> None:
         k=3,
         filters=filters,
         iterative_scan="relaxed_order",
+        ef_search=100,
     )
 
 
@@ -183,6 +187,7 @@ async def test_semantic_retriever_dispatches_hybrid_mode_and_maps_nullable_dista
         repository=repository,
         embedder=embedder,
         iterative_scan="relaxed_order",
+        ef_search=80,
     )
 
     response = await retriever.search(
@@ -200,6 +205,7 @@ async def test_semantic_retriever_dispatches_hybrid_mode_and_maps_nullable_dista
         k=4,
         filters=filters,
         iterative_scan="relaxed_order",
+        ef_search=80,
     )
     assert response.mode == "hybrid"
     assert response.results[0].distance is None

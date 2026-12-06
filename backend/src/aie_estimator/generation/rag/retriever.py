@@ -16,7 +16,7 @@ from typing import Final
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.schemas.search import SearchFilters, SearchMode, SearchResponse, SearchResult
-from aie_estimator.settings import IterativeScanMode
+from aie_estimator.settings import DEFAULT_HNSW_EF_SEARCH, IterativeScanMode
 
 _DETAIL_EMBEDDER_UNAVAILABLE: Final[str] = "Embedding service is not available."
 
@@ -34,6 +34,7 @@ class SemanticRetriever:
         repository: VectorStoreRepository,
         embedder: OpenAIEmbedder | None,
         iterative_scan: IterativeScanMode = "strict_order",
+        ef_search: int = DEFAULT_HNSW_EF_SEARCH,
     ) -> None:
         """
         Initialize the retriever with persistence and embedding collaborators.
@@ -41,11 +42,13 @@ class SemanticRetriever:
         :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
         :param embedder: Async OpenAI embedder, or ``None`` when ``OPENAI_API_KEY`` is unset.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode forwarded for filtered searches.
+        :param ef_search: pgvector ``hnsw.ef_search`` beam width forwarded to repository searches.
         """
         # Keep embedder optional so search_router still opens the rag.search span and returns HTTP 503.
         self._repository = repository
         self._embedder = embedder
         self.iterative_scan: Final[IterativeScanMode] = iterative_scan
+        self.ef_search: Final[int] = ef_search
 
     async def search(
         self,
@@ -78,6 +81,7 @@ class SemanticRetriever:
                 k=k,
                 filters=filters,
                 iterative_scan=self.iterative_scan,
+                ef_search=self.ef_search,
             )
         else:
             matches = await self._repository.search_by_cosine_distance(
@@ -85,6 +89,7 @@ class SemanticRetriever:
                 k=k,
                 filters=filters,
                 iterative_scan=self.iterative_scan,
+                ef_search=self.ef_search,
             )
         search_time_ms = int((time.perf_counter() - started_at) * 1000)
 

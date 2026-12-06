@@ -50,6 +50,10 @@ from aie_estimator.settings import Environment, Settings
                 "USING gin (to_tsvector('english', content))",
             ),
         ),
+        (
+            "0007_pg_stat_statements_extension.sql",
+            ("CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",),
+        ),
     ],
 )
 def test_list_migration_scripts_includes_ordered_pure_sql_scripts(

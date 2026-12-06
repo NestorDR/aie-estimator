@@ -26,7 +26,7 @@ import structlog
 
 # --- App modules ---
 from aie_estimator.schemas.search import SearchFilters, SearchMode
-from aie_estimator.settings import IterativeScanMode
+from aie_estimator.settings import DEFAULT_HNSW_EF_SEARCH, IterativeScanMode
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
@@ -130,12 +130,13 @@ _SEARCH_CHUNKS_SELECT_SQL: Final[Composed] = SQL(
 _SEARCH_CHUNKS_ORDER_LIMIT_SQL: Final[SQL] = SQL(
     "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC LIMIT %(k)s;"
 )
-# Allowlist GUC statements as static SQL literals because PostgreSQL SET LOCAL does not accept bind parameters.
-_ITERATIVE_SCAN_SQL: Final[dict[IterativeScanMode, SQL | None]] = {
-    "off": None,
-    "strict_order": SQL("SET LOCAL hnsw.iterative_scan = 'strict_order';"),
-    "relaxed_order": SQL("SET LOCAL hnsw.iterative_scan = 'relaxed_order';"),
-}
+# Parameterized set_config(..., true) applies both transaction-local HNSW GUCs in one round-trip,
+# preventing server-level GUC drift and guaranteeing reset on commit or rollback.
+# GUC: `Grand Unified Configuration` is PostgreSQL's global configuration system for runtime parameters.
+_SET_HNSW_SEARCH_GUCS_SQL: Final[SQL] = SQL(
+    "SELECT set_config('hnsw.ef_search', %(ef_search)s, true), "
+    "set_config('hnsw.iterative_scan', %(iterative_scan)s, true);"
+)
 
 # plainto_tsquery('english', ...) is chosen over websearch_to_tsquery because users write plain prose, not
 # Google-style `-exclusion` / `"quotes"` operator syntax, and it never raises syntax errors on punctuation.
@@ -265,7 +266,6 @@ def _validate_search_inputs(
     *,
     k: int,
     query_vector: Sequence[float],
-    iterative_scan: IterativeScanMode,
     query_text: str | None = None,
 ) -> None:
     """
@@ -273,7 +273,6 @@ def _validate_search_inputs(
 
     :param k: Requested top-k result count.
     :param query_vector: Dense query embedding.
-    :param iterative_scan: Configured ``hnsw.iterative_scan`` mode.
     :param query_text: Optional raw query text required for hybrid search.
 
     :raises ValueError: When any argument violates search preconditions.
@@ -284,8 +283,6 @@ def _validate_search_inputs(
         raise ValueError(f"k must be >= 1, got {k}.")
     if len(query_vector) != EMBEDDING_DIMENSIONS:
         raise ValueError(f"query_vector must have {EMBEDDING_DIMENSIONS} dimensions, got {len(query_vector)}.")
-    if iterative_scan not in _ITERATIVE_SCAN_SQL:
-        raise ValueError(f"Unsupported iterative_scan mode: {iterative_scan!r}.")
 
 
 class DuplicateDocumentError(Exception):
@@ -404,9 +401,10 @@ class VectorStoreRepository:
         k: int,
         filters: SearchFilters | None,
         iterative_scan: IterativeScanMode,
+        ef_search: int,
     ) -> list[ChunkMatch]:
         """
-        Execute a parameterized search query inside a transaction with optional ``hnsw.iterative_scan``.
+        Execute a parameterized search query inside a transaction with transaction-local HNSW GUCs.
 
         :param mode: Retrieval mode label for structured telemetry.
         :param search_sql: Composed parameterized SQL query returning ``ChunkMatch`` columns.
@@ -414,6 +412,7 @@ class VectorStoreRepository:
         :param k: Requested maximum result count.
         :param filters: Optional metadata filters controlling ``hnsw.iterative_scan`` activation.
         :param iterative_scan: Configured ``hnsw.iterative_scan`` mode when filters are active.
+        :param ef_search: Configured ``hnsw.ef_search`` beam width for this transaction.
 
         :return: Ordered list of immutable ``ChunkMatch`` records.
         """
@@ -421,16 +420,20 @@ class VectorStoreRepository:
         has_filters = bool(active_fields)
         filter_count = len(active_fields)
         effective_iterative_scan: IterativeScanMode = iterative_scan if has_filters else "off"
-        scan_sql = _ITERATIVE_SCAN_SQL[effective_iterative_scan]
 
         async with (
             self._pool.connection() as conn,
             conn.transaction(),
             conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
         ):
-            if scan_sql is not None:
-                # SET LOCAL scopes hnsw.iterative_scan to this transaction so pooled connections never retain it.
-                await cur.execute(scan_sql)
+            # set_config expects text parameter values; convert ef_search explicitly so psycopg binds text.
+            await cur.execute(
+                _SET_HNSW_SEARCH_GUCS_SQL,
+                {
+                    "ef_search": str(ef_search),
+                    "iterative_scan": effective_iterative_scan,
+                },
+            )
             await cur.execute(search_sql, params)
             matches = await cur.fetchall()
 
@@ -442,6 +445,7 @@ class VectorStoreRepository:
             has_filters=has_filters,
             filter_count=filter_count,
             iterative_scan=effective_iterative_scan,
+            ef_search=ef_search,
         )
         return matches
 
@@ -452,6 +456,7 @@ class VectorStoreRepository:
         k: int = 5,
         filters: SearchFilters | None = None,
         iterative_scan: IterativeScanMode = "strict_order",
+        ef_search: int = DEFAULT_HNSW_EF_SEARCH,
     ) -> list[ChunkMatch]:
         """
         Return the top-``k`` non-null chunks ordered by ascending cosine distance (``<=>``).
@@ -460,11 +465,12 @@ class VectorStoreRepository:
         :param k: Maximum number of nearest chunks to return (must be >= 1).
         :param filters: Optional relational and JSONB metadata filters.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
+        :param ef_search: pgvector ``hnsw.ef_search`` beam width applied transaction-locally.
 
         :return: Ordered list of immutable ``ChunkMatch`` records.
-        :raises ValueError: If ``k < 1``, ``query_vector`` does not have 1536 dimensions, or ``iterative_scan`` is invalid.
+        :raises ValueError: If ``k < 1`` or ``query_vector`` does not have 1536 dimensions.
         """
-        _validate_search_inputs(k=k, query_vector=query_vector, iterative_scan=iterative_scan)
+        _validate_search_inputs(k=k, query_vector=query_vector)
         search_sql, filter_params = _build_filtered_search_query(filters)
         # Bind HalfVector so PostgreSQL matches the (embedding::halfvec(1536)) expression index instead of falling back to Seq Scan.
         params: dict[str, Any] = {
@@ -479,6 +485,7 @@ class VectorStoreRepository:
             k=k,
             filters=filters,
             iterative_scan=iterative_scan,
+            ef_search=ef_search,
         )
 
     async def search_hybrid(
@@ -489,6 +496,7 @@ class VectorStoreRepository:
         k: int = 5,
         filters: SearchFilters | None = None,
         iterative_scan: IterativeScanMode = "strict_order",
+        ef_search: int = DEFAULT_HNSW_EF_SEARCH,
     ) -> list[ChunkMatch]:
         """
         Fuse dense ``halfvec(1536)`` cosine search and English full-text search via Reciprocal Rank Fusion (RRF).
@@ -498,14 +506,14 @@ class VectorStoreRepository:
         :param k: Maximum number of matching chunks to return (must be >= 1).
         :param filters: Optional relational and JSONB metadata filters applied to both legs.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
+        :param ef_search: pgvector ``hnsw.ef_search`` beam width applied transaction-locally.
 
         :return: Ordered list of immutable ``ChunkMatch`` records sorted by descending RRF ``score``.
-        :raises ValueError: If ``query_text`` is blank, ``k < 1``, ``query_vector`` is not 1536-dim, or ``iterative_scan`` is invalid.
+        :raises ValueError: If ``query_text`` is blank, ``k < 1``, or ``query_vector`` is not 1536-dim.
         """
         _validate_search_inputs(
             k=k,
             query_vector=query_vector,
-            iterative_scan=iterative_scan,
             query_text=query_text,
         )
         search_sql, filter_params = _build_hybrid_search_query(filters)
@@ -528,4 +536,5 @@ class VectorStoreRepository:
             k=k,
             filters=filters,
             iterative_scan=iterative_scan,
+            ef_search=ef_search,
         )

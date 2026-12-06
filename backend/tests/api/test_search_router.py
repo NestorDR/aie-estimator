@@ -191,6 +191,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         repository=repository,
         embedder=embedder,
         iterative_scan="relaxed_order",
+        ef_search=100,
     )
 
     mock_tracer, mock_span = _make_mock_tracer()
@@ -209,10 +210,12 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         k=4,
         filters=SearchFilters.model_validate(request_filters),
         iterative_scan="relaxed_order",
+        ef_search=100,
     )
 
     span_attrs = _span_attrs(mock_span)
     assert span_attrs["search.mode"] == "vector"
+    assert span_attrs["search.ef_search"] == 100
     assert span_attrs["search.has_filters"] is expected_has_filters
     assert span_attrs["search.filter_count"] == len(expected_filter_fields)
     assert span_attrs["search.filter_fields"] == expected_filter_fields
@@ -322,10 +325,12 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
         k=3,
         filters=None,
         iterative_scan="strict_order",
+        ef_search=40,
     )
 
     span_attrs = _span_attrs(mock_span)
     assert span_attrs["search.mode"] == "hybrid"
+    assert span_attrs["search.ef_search"] == 40
     assert next(e for e in logs if e["event"] == "search_query_started")["mode"] == "hybrid"
     assert next(e for e in logs if e["event"] == "search_query_completed")["mode"] == "hybrid"
     assert "HL7 FHIR R4" not in str(logs)

@@ -3,10 +3,10 @@
 """
 Opt-in live PostgreSQL end-to-end integration tests.
 
-Verifies idempotent SQL migrations (0001-0006), FastAPI ingestion job lifecycle
+Verifies idempotent SQL migrations (0001-0007), FastAPI ingestion job lifecycle
 (POST /runs -> GET /jobs/{job_id}), quarantine upserts, hashed pseudonym mapping
 persistence with source_names provenance, GDPR Article 17 CLI erasure, and
-pgvector extension/schema/HNSW halfvec index/pool codecs against a running estimator-postgres container.
+pgvector extension/schema/HNSW halfvec index/pool codecs/GUC isolation/monitoring views against a running estimator-postgres container.
 """
 
 # --- Python Standard Library ---
@@ -787,3 +787,86 @@ async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
             assert body["mode"] == "hybrid"
             assert body["results"][0]["metadata"]["chunk_id"] == "HYB-HC::FHIR"
             assert any(item["distance"] is None and item["score"] is not None for item in body["results"])
+
+
+@pytest.mark.anyio
+async def test_live_postgres_ef_search_isolation_and_monitoring_views(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a preloaded pgvector/pgvector:pg17 instance with migration 0007 applied
+    WHEN VectorStoreRepository searches with ef_search=120, a forced-index scan runs, and monitoring views are queried
+    THEN hnsw.ef_search does not leak across pooled connections, pg_stat_user_indexes reports idx_scan > 0,
+         and pg_stat_statements is installed and queryable.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_monitoring__/",
+    ) as (pool, repo, _app, _backend_options):
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_monitoring__/budget.json",
+            document_type="historical_budget",
+            doc_metadata={"budget_id": "BUD-MON-1"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="Monitoring verification chunk",
+                    embedding=query_vec,
+                    metadata={"chunk_id": "BUD-MON-1::C1"},
+                ),
+            ],
+        )
+
+        # Verify transaction-local set_config applies ef_search=120 without leaking across pooled connections.
+        matched = await repo.search_by_cosine_distance(query_vec, k=1, ef_search=120)
+        assert len(matched) == 1
+
+        async with pool.connection() as conn:
+            guc_row = await (await conn.execute("SELECT current_setting('hnsw.ef_search', true);")).fetchone()
+            assert guc_row is not None
+            assert guc_row[0] in (None, "40")
+
+            # Verify pg_stat_statements is preloaded and migration 0007 registered it as queryable.
+            ext_row = await (
+                await conn.execute("SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements';")
+            ).fetchone()
+            assert ext_row == ("pg_stat_statements",)
+            preload_row = await (await conn.execute("SHOW shared_preload_libraries;")).fetchone()
+            assert preload_row is not None and "pg_stat_statements" in preload_row[0]
+            stmt_count_row = await (await conn.execute("SELECT count(*) FROM pg_stat_statements;")).fetchone()
+            assert stmt_count_row is not None and stmt_count_row[0] >= 1
+
+            # Force an HNSW index scan in a committed transaction so pg_stat_user_indexes increments idx_scan.
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off;")
+                await conn.execute("SET LOCAL enable_sort = off;")
+                await conn.execute("SELECT set_config('hnsw.ef_search', '120', true);")
+                ef_row = await (await conn.execute("SELECT current_setting('hnsw.ef_search', true);")).fetchone()
+                assert ef_row == ("120",)
+                await (
+                    await conn.execute(
+                        "SELECT c.id FROM public.chunks c "
+                        "WHERE c.embedding IS NOT NULL "
+                        "ORDER BY (c.embedding::halfvec(1536)) <=> %s ASC LIMIT 1;",
+                        (HalfVector(query_vec),),
+                    )
+                ).fetchall()
+
+            # Clear the session's cached stats snapshot so committed pg_stat_user_indexes counters are visible.
+            await conn.execute("SELECT pg_stat_clear_snapshot();")
+            idx_row = await (
+                await conn.execute(
+                    "SELECT idx_scan FROM pg_stat_user_indexes "
+                    "WHERE schemaname = 'public' AND indexrelname = 'ix_chunks_embedding_hnsw_halfvec_cosine';"
+                )
+            ).fetchone()
+            assert idx_row is not None and idx_row[0] > 0

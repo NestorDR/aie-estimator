@@ -72,6 +72,21 @@ services:
     image: pgvector/pgvector:pg17             # Precompiled pgvector extension
     container_name: estimator-postgres-prod   # Fixed container name for the PostgreSQL persistence service
     restart: unless-stopped                   # Restart automatically unless explicitly stopped
+    shm_size: 1536m                           # Must exceed shared_buffers (1GB) with WAL/lock headroom to prevent SIGBUS
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=1GB"
+      - "-c"
+      - "effective_cache_size=3GB"
+      - "-c"
+      - "work_mem=32MB"
+      - "-c"
+      - "maintenance_work_mem=512MB"
+      - "-c"
+      - "max_parallel_maintenance_workers=2"
+      - "-c"
+      - "shared_preload_libraries=pg_stat_statements"
     env_file:
       - ../backend/src/aie_estimator/.env.prod # Unversioned file .env.* with secure credentials, its path is relative to this docker-compose.yml
     environment:

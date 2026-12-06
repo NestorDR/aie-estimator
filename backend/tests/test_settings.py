@@ -29,6 +29,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"max_total_attachment_chars": 0}, ValidationError, r"greater than 0"),
         ({"session_max_turns": 0}, ValidationError, r"greater than 0"),
         ({"session_ttl_seconds": 0}, ValidationError, r"greater than 0"),
+        ({"hnsw_ef_search": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"hnsw_ef_search": 1001}, ValidationError, r"less than or equal to 1000"),
+        ({"hnsw_iterative_scan": "bogus"}, ValidationError, r"Input should be"),
     ],
     ids=[
         "invalid_env_string",
@@ -39,6 +42,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "max_total_attachment_chars_non_positive",
         "session_max_turns_non_positive",
         "session_ttl_seconds_non_positive",
+        "hnsw_ef_search_below_min",
+        "hnsw_ef_search_above_max",
+        "hnsw_iterative_scan_invalid",
     ],
 )
 def test_settings_initialization_validation_errors(
@@ -180,6 +186,7 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("enable_metadata_extraction", True),
         ("metadata_extractor_model", "reasoner-fast"),
         ("hnsw_iterative_scan", "strict_order"),
+        ("hnsw_ef_search", 40),
     ],
     ids=[
         "enable_exact_cache",
@@ -201,6 +208,7 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         "enable_metadata_extraction",
         "metadata_extractor_model",
         "hnsw_iterative_scan",
+        "hnsw_ef_search",
     ],
 )
 def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
@@ -248,9 +256,10 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         # Metadata extraction
         ("ENABLE_METADATA_EXTRACTION", "false", "enable_metadata_extraction", False),
         ("METADATA_EXTRACTOR_MODEL", "gpt-6-luna", "metadata_extractor_model", "gpt-6-luna"),
-        # Vector search iterative scan
+        # Vector search tuning
         ("HNSW_ITERATIVE_SCAN", "off", "hnsw_iterative_scan", "off"),
         ("HNSW_ITERATIVE_SCAN", "relaxed_order", "hnsw_iterative_scan", "relaxed_order"),
+        ("HNSW_EF_SEARCH", "100", "hnsw_ef_search", 100),
     ],
     ids=[
         "enable_exact_cache_false",
@@ -277,6 +286,7 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         "metadata_extractor_model",
         "hnsw_iterative_scan_off",
         "hnsw_iterative_scan_relaxed_order",
+        "hnsw_ef_search",
     ],
 )
 def test_settings_environment_variable_overrides(
