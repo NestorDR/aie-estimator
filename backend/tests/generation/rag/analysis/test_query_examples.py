@@ -2,10 +2,10 @@
 """
 Offline unit tests for the ``scripts/query_examples.py`` verification CLI.
 
-Exercises all five query categories, terminal formatting (4-decimal distances,
-full single-line content, and optional ``--max-chars`` truncation), ``--output``
-persistence, idempotent ``--ingest`` handling (``200`` + ``409``), input validation,
-and HTTP/transport failure paths via ``httpx.MockTransport`` without network calls.
+Exercises all five query categories, terminal formatting (4-decimal distances and
+full single-line content), ``--output`` persistence, idempotent ``--ingest`` handling
+(``200`` + ``409``), input validation, and HTTP/transport failure paths via
+``httpx.MockTransport`` without network calls.
 """
 
 # --- Python Standard Library ---
@@ -64,7 +64,7 @@ def test_query_examples_main_runs_five_queries_and_writes_output(
 ) -> None:
     """
     GIVEN a mock POST /api/v1/search endpoint returning ranked matches with long multiline content
-    WHEN scripts/query_examples.py main() runs with --k 3 and --output (default --max-chars 0)
+    WHEN scripts/query_examples.py main() runs with --k 3 and --output
     THEN it queries all 5 categories, formats 4-decimal distances and full single-line content, writes the file, and returns 0.
 
     :param tmp_path: Temporary directory for verifying ``--output`` persistence.
@@ -93,37 +93,12 @@ def test_query_examples_main_runs_five_queries_and_writes_output(
     assert "1. Known direct component" in captured.out
     assert "5. Very specific technical query" in captured.out
     assert "[chunk_id=101 | distance=0.2346 | type=budget_component]" in captured.out
-    # Default --max-chars 0 collapses newlines without truncating chunk content.
+    # Collapses newlines into spaces without truncating chunk content.
     result_line = next(line for line in captured.out.splitlines() if "chunk_id=101" in line)
     preview = result_line.split("] ", maxsplit=1)[1]
     assert "\n" not in preview
     assert preview == " ".join(long_content.split())
     assert output_file.read_text(encoding="utf-8") == captured.out
-
-
-def test_query_examples_main_truncates_when_max_chars_set(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """
-    GIVEN a mock POST /api/v1/search endpoint returning long content
-    WHEN scripts/query_examples.py main() runs with --max-chars 120
-    THEN it truncates each result line to at most 120 characters ending with ``...``.
-
-    :param capsys: Pytest stdout/stderr capture fixture.
-    """
-    long_content = "OAuth 2.0 backend " + ("token validation details " * 8)
-
-    with _mock_client(
-        lambda req: _search_response(req, results=[_sample_match(long_content)])
-    ) as client:
-        exit_code = query_examples.main(["--max-chars", "120"], client=client)
-
-    captured = capsys.readouterr()
-    assert exit_code == 0
-    result_line = next(line for line in captured.out.splitlines() if "chunk_id=101" in line)
-    preview = result_line.split("] ", maxsplit=1)[1]
-    assert len(preview) <= 120
-    assert preview.endswith("...")
 
 
 def test_query_examples_main_handles_empty_results(
@@ -195,9 +170,8 @@ def test_query_examples_ingest_treats_conflict_idempotently(
     [
         (["--k", "0"], "--k must be between 1 and 50"),
         (["--k", "51"], "--k must be between 1 and 50"),
-        (["--max-chars", "-1"], "--max-chars must be >= 0"),
     ],
-    ids=["k-too-low", "k-too-high", "negative-max-chars"],
+    ids=["k-too-low", "k-too-high"],
 )
 def test_query_examples_main_rejects_invalid_cli_args(
     argv: list[str],
@@ -205,7 +179,7 @@ def test_query_examples_main_rejects_invalid_cli_args(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
-    GIVEN out-of-range CLI arguments (--k or --max-chars)
+    GIVEN out-of-range --k CLI arguments
     WHEN scripts/query_examples.py main() is invoked
     THEN it prints a clear error to stderr without calling the backend and returns 1.
 

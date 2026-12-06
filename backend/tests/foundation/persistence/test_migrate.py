@@ -41,6 +41,15 @@ from aie_estimator.settings import Environment, Settings
                 "USING gin (metadata)",
             ),
         ),
+        (
+            "0006_chunks_content_fts_gin_index.sql",
+            (
+                "-- migrate: no-transaction",
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_chunks_content_fts_gin",
+                "ON public.chunks",
+                "USING gin (to_tsvector('english', content))",
+            ),
+        ),
     ],
 )
 def test_list_migration_scripts_includes_ordered_pure_sql_scripts(

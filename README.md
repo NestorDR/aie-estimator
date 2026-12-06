@@ -34,10 +34,10 @@ flowchart TD
     AtomicWrite --> PgVector[("PostgreSQL 17 + pgvector")]
     AtomicWrite --> IngestDone(["200 OK (document_id, chunks_created)"])
 
-    SearchClient(["Client / query_examples.py"]) -->|"POST /api/v1/search"| SearchRouter["FastAPI Search Router + DI"]
+    SearchClient(["Client / query_examples.py / eval_hybrid_search.py"]) -->|"POST /api/v1/search"| SearchRouter["FastAPI Search Router + DI"]
     SearchRouter --> Retriever["SemanticRetriever"]
     Retriever --> EmbedQuery["OpenAIEmbedder.embed_one (1536d)"]
-    EmbedQuery --> CosineScan["VectorStoreRepository (ORDER BY embedding::halfvec(1536) <=> query LIMIT k)"]
+    EmbedQuery --> CosineScan["VectorStoreRepository (vector <=> or hybrid FTS + RRF)"]
     PgVector --> CosineScan
     CosineScan --> SearchDone(["200 OK (Top-k SearchResult)"])
 ```
@@ -48,7 +48,7 @@ flowchart TD
 - **Two Tables (`documents` + `chunks` with `ON DELETE CASCADE`) vs. One**: A single budget generates multiple chunks. Separating parent document metadata into `public.documents` (with `UNIQUE ix_documents_source_path`) eliminates metadata duplication across chunk rows, prevents update drift, enforces idempotent ingestion, and guarantees atomic cascade deletes via the foreign-key constraint.
 - **`metadata` `JSONB` (+ `GIN` Indexes) vs. Fixed Columns**: Stable relational attributes (`document_type`, `chunk_type`, timestamps) live in typed B-tree-indexed columns, while variable attributes (`budget_id`, `client_sector`, `country`, `main_technology`, `strategy`, `year`, `complexity`, `token_count`) live in `JSONB` so schema evolution requires zero table migrations. Both `ix_chunks_metadata_gin` (`0003`) and `ix_documents_metadata_gin` (`0005`) accelerate containment and existence operators (`@>`, `?`, `?|`, `?&`, `@?`); numeric range predicates guard casts with `jsonb_typeof(...) = 'number'`.
 - **`cosine_distance` (`<=>`) vs. L2 (`<->`) and Negative Inner Product (`<#>`)**: Text embeddings encode semantic similarity in vector direction rather than magnitude (L2 is magnitude-sensitive and suited to spatial or sensor data). OpenAI `text-embedding-3-small` vectors are unit-normalized (`||v|| = 1`), so `<=>` and `<#>` yield identical ranking order; `<=>` is selected for standard RAG convention, safety if switching to unnormalized embedding models, and strict alignment with the `halfvec_cosine_ops` HNSW operator class (misaligned operators silently fall back to sequential scan without error).
-- **Concurrent `halfvec(1536)` HNSW Expression Index (`0004`) & Iterative Scan**: Migration `0003` creates `public.documents` and `public.chunks` (`vector(1536)` storage), migration `0004` adds the concurrent full HNSW expression index `ix_chunks_embedding_hnsw_halfvec_cosine` (`halfvec_cosine_ops`, `m = 16`, `ef_construction = 200`) over `(embedding::halfvec(1536))` to halve HNSW graph memory while preserving full-precision embeddings, and migration `0005` adds `ix_documents_metadata_gin` for filtered joins with transaction-scoped `SET LOCAL hnsw.iterative_scan` (`HNSW_ITERATIVE_SCAN`, default `"strict_order"`). See [output_examples_s08.txt](backend/output_examples_s08.txt) for the pre-index baseline.
+- **Concurrent `halfvec(1536)` HNSW (`0004`), Document `GIN` (`0005`), and Hybrid FTS + RRF (`0006`)**: Migration `0003` creates `public.documents` and `public.chunks` (`vector(1536)` storage), migration `0004` adds the concurrent full HNSW expression index `ix_chunks_embedding_hnsw_halfvec_cosine` (`halfvec_cosine_ops`, `m = 16`, `ef_construction = 200`) over `(embedding::halfvec(1536))` to halve HNSW graph memory while preserving full-precision embeddings, migration `0005` adds `ix_documents_metadata_gin` for filtered joins with transaction-scoped `SET LOCAL hnsw.iterative_scan` (`HNSW_ITERATIVE_SCAN`, default `"strict_order"`), and migration `0006` adds `ix_chunks_content_fts_gin` (`gin (to_tsvector('english', content))`) enabling single-CTE hybrid vector + full-text Reciprocal Rank Fusion (`search_hybrid`). See [output_examples_s08.txt](backend/output_examples_s08.txt) for the pre-index baseline.
 
 ### Context-Augmented Generation (CAG) Workflow
 
@@ -88,7 +88,7 @@ aie-estimator/
 │   ├── evals/                          # Golden Dataset and Family 1-3 LLM evaluation harness
 │   │   └── stress/                     # Synthetic 20-turn stress test scenarios and async runner for CAG
 │   │       └── REPORT.md               # Stress test results and metrics
-│   ├── scripts/                        # Standalone CLI utilities (compare.py, compare_chunkers.py, query_examples.py)
+│   ├── scripts/                        # Standalone CLI utilities (compare.py, compare_chunkers.py, query_examples.py, eval_hybrid_search.py)
 │   ├── src/
 │   │   └── aie_estimator/
 │   │       ├── __init__.py
@@ -199,7 +199,7 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
 | `POST` | `/api/v1/embeddings/ingest` | Transactional: chunks a historical budget (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds chunks, persists `documents` + `chunks` atomically in PostgreSQL + `pgvector`, and returns `409 Conflict` on duplicate `source_path` (see [RAG Embedding](docs/rag-embedding.md)) |
-| `POST` | `/api/v1/search` | Embeds a natural-language query and returns the top-`k` (`1..50`) chunks ordered by ascending cosine distance (`<=>`) with optional `SearchFilters` metadata filtering and HNSW iterative scan in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
+| `POST` | `/api/v1/search` | Embeds a natural-language query and returns the top-`k` (`1..50`) chunks in `"vector"` (cosine `<=>`) or `"hybrid"` (vector + English full-text RRF) mode with optional `SearchFilters` and HNSW iterative scan in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
 
 See [API Schemas & Data Contracts](docs/api-schemas.md), [Conversational Sessions](docs/conversational-sessions.md), and [Multi-Format Ingestion Pipeline](docs/multi-format-ingestion.md) for payload contracts, multipart examples, and error mappings.
 
@@ -234,7 +234,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [Prompt Engine](docs/prompt-engine.md): Versioned Jinja2 templates and decoupled prompt/API versioning.
 - [RAG Chunking Strategies & Embedding Schemas](docs/rag-chunking.md): Strict `HistoricalBudget` / `TranscriptDocument` / `ChunkingResult` contracts, async `Chunker` protocol, deterministic (`structural`, `recursive`, `hierarchical`), embedding/LLM (`semantic`, `propositional`, `contextual_retrieval`), transcript topic segmentation, [strategy comparison](backend/src/aie_estimator/generation/rag/CHUNKING_COMPARISON.md), and Late Chunking ADR.
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
-- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search`, `SearchFilters` metadata filtering, HNSW `iterative_scan`, cosine-distance (`<=>`) ranking, empty-corpus handling, [`query_examples.py`](backend/scripts/query_examples.py) verification CLI, and [live baseline output](backend/output_examples_s08.txt).
+- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search` (`"vector"` and `"hybrid"` RRF modes), `SearchFilters` metadata filtering, HNSW `iterative_scan`, [`query_examples.py`](backend/scripts/query_examples.py), [`eval_hybrid_search.py`](backend/scripts/eval_hybrid_search.py), and [live baseline output](backend/output_examples_s08.txt).
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.

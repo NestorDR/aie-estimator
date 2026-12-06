@@ -21,13 +21,17 @@ from aie_estimator.schemas.search import (
 
 def test_search_request_defaults_and_whitespace_stripping() -> None:
     """
-    GIVEN a valid SearchRequest payload with surrounding whitespace and omitted k
+    GIVEN a valid SearchRequest payload with surrounding whitespace and omitted k/mode
     WHEN SearchRequest validates the payload
-    THEN query is stripped and k defaults to DEFAULT_SEARCH_K.
+    THEN query is stripped, k defaults to DEFAULT_SEARCH_K, and mode defaults to 'vector'.
     """
     req = SearchRequest.model_validate({"query": "  OAuth2 API authentication  "})
     assert req.query == "OAuth2 API authentication"
     assert req.k == DEFAULT_SEARCH_K
+    assert req.mode == "vector"
+
+    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid"})
+    assert hybrid_req.mode == "hybrid"
 
 
 @pytest.mark.parametrize(
@@ -38,9 +42,18 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         {"query": "valid", "k": 0},
         {"query": "valid", "k": -1},
         {"query": "valid", "k": MAX_SEARCH_K + 1},
+        {"query": "valid", "mode": "keyword"},
         {"query": "valid", "k": 5, "extra_field": True},
     ],
-    ids=["empty-query", "whitespace-query", "k-zero", "k-negative", "k-above-max", "extra-field"],
+    ids=[
+        "empty-query",
+        "whitespace-query",
+        "k-zero",
+        "k-negative",
+        "k-above-max",
+        "unsupported-mode",
+        "extra-field",
+    ],
 )
 def test_search_request_rejects_invalid_inputs(payload: dict[str, Any]) -> None:
     """
@@ -70,13 +83,29 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
             "metadata": {"strategy": "structural"},
         }
     )
+    fts_only_result = SearchResult.model_validate(
+        {
+            "chunk_id": 11,
+            "document_id": 3,
+            "chunk_type": "budget_component",
+            "content": "HL7 FHIR R4 mapping",
+            "distance": None,
+            "score": 0.016393,
+            "metadata": {},
+        }
+    )
     response = SearchResponse(
         query="OAuth2 service",
         k=5,
+        mode="hybrid",
         search_time_ms=42,
-        results=[result],
+        results=[result, fts_only_result],
     )
+    assert response.mode == "hybrid"
     assert response.results[0].chunk_id == 10
+    assert response.results[0].score is None
+    assert response.results[1].distance is None
+    assert response.results[1].score == pytest.approx(0.016393)
 
     with pytest.raises(ValidationError):
         SearchResult.model_validate(

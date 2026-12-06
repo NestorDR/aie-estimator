@@ -8,7 +8,7 @@ Models ``SearchRequest``, ``SearchResult``, and ``SearchResponse`` with
 """
 
 # --- Python Standard Library ---
-from typing import Any, Final, Self
+from typing import Any, Final, Literal, Self
 
 # --- Third Party Libraries ---
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,6 +18,7 @@ from aie_estimator.schemas.embeddings import Sector
 
 DEFAULT_SEARCH_K: Final[int] = 5
 MAX_SEARCH_K: Final[int] = 50
+SearchMode = Literal["vector", "hybrid"]
 
 
 class SearchFilters(BaseModel):
@@ -92,6 +93,10 @@ class SearchRequest(BaseModel):
         le=MAX_SEARCH_K,
         description="Maximum number of nearest chunks to return (1-50).",
     )
+    mode: SearchMode = Field(
+        default="vector",
+        description="Retrieval strategy: 'vector' for dense semantic similarity or 'hybrid' for semantic plus full-text rank fusion.",
+    )
     filters: SearchFilters | None = Field(
         default=None,
         description="Optional metadata filters constraining search candidates.",
@@ -107,8 +112,20 @@ class SearchResult(BaseModel):
     document_id: int = Field(ge=1, description="Identifier of the parent document.")
     chunk_type: str = Field(min_length=1, description="Category of the matched chunk.")
     content: str = Field(min_length=1, description="Text content of the matched chunk.")
-    # Unbounded float: floating-point rounding on identical vectors can produce tiny negative values (e.g. -1e-16).
-    distance: float = Field(description="Cosine distance between query embedding and chunk embedding.")
+    # Behavior across SearchMode:
+    # - mode="vector": results are ordered by ascending cosine distance (lower is closer; tiny negative floats
+    #   like -1e-16 can occur from rounding on identical vectors), and `score` is always None.
+    # - mode="hybrid": results are ordered by descending RRF `score` (higher is better); `distance` is populated
+    #   when the chunk appeared in the vector candidate leg and None for lexical-only hits outside that pool.
+    distance: float | None = Field(
+        default=None,
+        description="Cosine distance between query and chunk embeddings, or null when matched solely by full-text search.",
+    )
+    # Populated only in mode="hybrid" (higher = stronger combined vector + lexical rank); always None in mode="vector".
+    score: float | None = Field(
+        default=None,
+        description="Reciprocal Rank Fusion (RRF) score in hybrid mode (higher is more relevant), or null in vector mode.",
+    )
     metadata: dict[str, Any] = Field(default_factory=dict, description="Structured metadata attached to the chunk.")
 
 
@@ -119,5 +136,9 @@ class SearchResponse(BaseModel):
 
     query: str = Field(min_length=1, description="Normalized query string executed by the retriever.")
     k: int = Field(ge=1, le=MAX_SEARCH_K, description="Requested maximum result count.")
+    mode: SearchMode = Field(default="vector", description="Retrieval strategy executed for this response.")
     search_time_ms: int = Field(ge=0, description="End-to-end search latency in milliseconds.")
-    results: list[SearchResult] = Field(default_factory=list, description="Chunks ordered by ascending distance.")
+    results: list[SearchResult] = Field(
+        default_factory=list,
+        description="Ranked chunk matches ordered by ascending cosine distance in vector mode or descending RRF score in hybrid mode.",
+    )

@@ -43,6 +43,10 @@ auto\query_examples.cmd --ingest --output output_examples_s08.txt
 # or: uv run python scripts/query_examples.py --ingest --output output_examples_s08.txt
 # or inside production Docker container (read-only search against running backend):
 # docker compose --env-file backend/src/aie_estimator/.env.prod -f docker/docker-compose.prod.yml -p estimator-prod exec estimator python scripts/query_examples.py --base-url http://127.0.0.1:8000
+
+# Compare vector vs. hybrid (vector + English FTS RRF) search side-by-side against POST /api/v1/search
+auto\eval_hybrid_search.cmd --k 5
+# or: uv run python scripts/eval_hybrid_search.py --k 5
 ```
 
 ## Code Quality & Tests

@@ -3,7 +3,7 @@
 """
 Opt-in live PostgreSQL end-to-end integration tests.
 
-Verifies idempotent SQL migrations (0001-0004), FastAPI ingestion job lifecycle
+Verifies idempotent SQL migrations (0001-0006), FastAPI ingestion job lifecycle
 (POST /runs -> GET /jobs/{job_id}), quarantine upserts, hashed pseudonym mapping
 persistence with source_names provenance, GDPR Article 17 CLI erasure, and
 pgvector extension/schema/HNSW halfvec index/pool codecs against a running estimator-postgres container.
@@ -35,6 +35,7 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
     ChunkInsert,
     DuplicateDocumentError,
     VectorStoreRepository,
+    _build_hybrid_search_query,
 )
 from aie_estimator.ingestion.pii.forget import main as forget_main
 from aie_estimator.ingestion.pii.pseudonymizer import compute_pii_hash, resolve_pii_salt
@@ -155,7 +156,7 @@ def test_live_postgres_pgvector_schema(
     """
     GIVEN a running pgvector/pgvector:pg17 instance configured in .env.dev
     WHEN migrations run
-    THEN vector extension, documents/chunks columns, 4 relational/JSONB indexes, and the HNSW halfvec cosine index exist.
+    THEN vector extension, documents/chunks columns, and all 7 indexes (relational, JSONB GIN, HNSW halfvec cosine, and FTS GIN) exist.
 
     :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
     """
@@ -204,10 +205,14 @@ def test_live_postgres_pgvector_schema(
             "ix_chunks_chunk_type",
             "ix_chunks_metadata_gin",
             "ix_chunks_embedding_hnsw_halfvec_cosine",
+            "ix_chunks_content_fts_gin",
         }.issubset(indexes.keys())
         assert "UNIQUE INDEX" in indexes["ix_documents_source_path"]
         assert "USING gin" in indexes["ix_documents_metadata_gin"]
         assert "USING gin" in indexes["ix_chunks_metadata_gin"]
+        fts_def = indexes["ix_chunks_content_fts_gin"].lower()
+        assert "using gin" in fts_def
+        assert "to_tsvector('english'::regconfig, content)" in fts_def
         hnsw_def = indexes["ix_chunks_embedding_hnsw_halfvec_cosine"].lower()
         assert "using hnsw" in hnsw_def
         assert "halfvec(1536)" in hnsw_def
@@ -633,3 +638,152 @@ async def test_live_postgres_filtered_search_and_hnsw_iterative_scan(
                 json={"query": "OAuth2", "filters": {"year_min": 2025, "year_max": 2023}},
             )
             assert invalid_resp.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance with ix_chunks_content_fts_gin and seeded chunks
+    WHEN search_hybrid and POST /api/v1/search (mode='hybrid') run across exact acronyms, FTS-only hits,
+         0-hit paraphrases, and active filters with hnsw.iterative_scan
+    THEN EXPLAIN uses both HNSW and GIN indexes, exact technical acronyms are boosted above closer generic vectors,
+         FTS-only chunks return distance=None, 0-hit queries fall back to vector order, and filters compose cleanly.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+    close_generic_vec = [0.99, 0.141, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+    farther_fhir_vec = [0.6, 0.8, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_hybrid__/",
+    ) as (pool, repo, app, backend_options):
+        # Seed >40 industrial distractors mentioning FHIR R4 to verify filter + iterative_scan composition.
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_hybrid__/industrial_distractors.json",
+            document_type="historical_budget",
+            doc_metadata={"client_sector": "industrial", "main_technology": "FHIR-TEST-STACK", "year": 2022},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content=f"Industrial HL7 FHIR R4 distractor {idx}",
+                    embedding=[1.0, 0.001 * (idx + 1), *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"chunk_id": f"HYB-DIST::{idx}"},
+                )
+                for idx in range(45)
+            ],
+        )
+
+        target_doc_id = await repo.persist_document_with_chunks(
+            source_path="__live_test_hybrid__/healthcare_fhir.json",
+            document_type="historical_budget",
+            doc_metadata={"client_sector": "healthcare", "main_technology": "FHIR-TEST-STACK", "year": 2024},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="Enterprise clinical portal architecture overview",
+                    embedding=close_generic_vec,
+                    metadata={"chunk_id": "HYB-HC::GENERIC"},
+                ),
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="HL7 FHIR R4 patient and encounter mapping adapter with FHIR R4 validation",
+                    embedding=farther_fhir_vec,
+                    metadata={"chunk_id": "HYB-HC::FHIR"},
+                ),
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="HL7 FHIR R4 legacy specification notes without dense embedding",
+                    embedding=None,
+                    metadata={"chunk_id": "HYB-HC::FTS-ONLY"},
+                ),
+            ],
+        )
+
+        # Verify PostgreSQL plans both ix_chunks_embedding_hnsw_halfvec_cosine and ix_chunks_content_fts_gin.
+        hybrid_sql, _ = _build_hybrid_search_query(None)
+        explain_sql = hybrid_sql.as_string(None)
+        hv = HalfVector(query_vec)
+        async with pool.connection() as conn, conn.transaction():
+            await conn.execute("SET LOCAL enable_seqscan = off;")
+            await conn.execute("SET LOCAL enable_sort = off;")
+            plan_rows = await (
+                await conn.execute(
+                    f"EXPLAIN {explain_sql}",
+                    {
+                        "query_text": "HL7 FHIR R4",
+                        "query_halfvec": hv,
+                        "candidate_limit": 20,
+                        "rrf_k": 60,
+                        "k": 5,
+                    },
+                )
+            ).fetchall()
+        plan_text = "\n".join(row[0] for row in plan_rows)
+        assert "ix_chunks_embedding_hnsw_halfvec_cosine" in plan_text
+        assert "ix_chunks_content_fts_gin" in plan_text
+
+        healthcare_filter = SearchFilters(client_sector="healthcare", main_technology="FHIR-TEST-STACK")
+        vector_only = await repo.search_by_cosine_distance(
+            query_vec,
+            k=3,
+            filters=healthcare_filter,
+            iterative_scan="strict_order",
+        )
+        assert [m.metadata["chunk_id"] for m in vector_only] == ["HYB-HC::GENERIC", "HYB-HC::FHIR"]
+
+        hybrid_hits = await repo.search_hybrid(
+            "HL7 FHIR R4",
+            query_vec,
+            k=3,
+            filters=healthcare_filter,
+            iterative_scan="strict_order",
+        )
+        assert len(hybrid_hits) == 3
+        assert all(m.document_id == target_doc_id for m in hybrid_hits)
+        assert hybrid_hits[0].metadata["chunk_id"] == "HYB-HC::FHIR"
+        assert hybrid_hits[0].distance is not None
+        assert hybrid_hits[0].score is not None
+        fts_only_hit = next(m for m in hybrid_hits if m.metadata["chunk_id"] == "HYB-HC::FTS-ONLY")
+        assert fts_only_hit.distance is None
+        assert fts_only_hit.score == pytest.approx(1.0 / 62.0)
+
+        # Verify SET LOCAL did not leak onto pooled connections.
+        async with pool.connection() as conn:
+            guc_row = await (await conn.execute("SELECT current_setting('hnsw.iterative_scan', true);")).fetchone()
+            assert guc_row is not None
+            assert guc_row[0] in (None, "off")
+
+        # Stop-word-only / 0-hit FTS query degrades cleanly to vector candidate order.
+        fallback_hits = await repo.search_hybrid(
+            "for the and with",
+            query_vec,
+            k=2,
+            filters=healthcare_filter,
+        )
+        assert [m.metadata["chunk_id"] for m in fallback_hits] == ["HYB-HC::GENERIC", "HYB-HC::FHIR"]
+        assert [m.score for m in fallback_hits] == pytest.approx([1.0 / 61.0, 1.0 / 62.0])
+
+        with TestClient(app, backend_options=backend_options) as client:
+            api_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "HL7 FHIR R4",
+                    "k": 3,
+                    "mode": "hybrid",
+                    "filters": {"client_sector": "healthcare", "main_technology": "FHIR-TEST-STACK"},
+                },
+            )
+            assert api_resp.status_code == 200
+            body = api_resp.json()
+            assert body["mode"] == "hybrid"
+            assert body["results"][0]["metadata"]["chunk_id"] == "HYB-HC::FHIR"
+            assert any(item["distance"] is None and item["score"] is not None for item in body["results"])

@@ -26,7 +26,6 @@ _DEFAULT_K: Final[int] = 5
 _MIN_K: Final[int] = 1
 _MAX_K: Final[int] = 50
 _REQUEST_TIMEOUT_SECONDS: Final[float] = 30.0
-_DEFAULT_MAX_CHARS: Final[int] = 0
 _INGEST_ENDPOINT: Final[str] = "/api/v1/embeddings/ingest"
 _SEARCH_ENDPOINT: Final[str] = "/api/v1/search"
 
@@ -76,8 +75,6 @@ def _format_query_block(
     category: str,
     query: str,
     payload: dict[str, Any],
-    *,
-    max_chars: int = _DEFAULT_MAX_CHARS,
 ) -> str:
     """
     Format one ``POST /api/v1/search`` response payload into a readable terminal block.
@@ -85,7 +82,6 @@ def _format_query_block(
     :param category: Evaluation category label for the query.
     :param query: Query string submitted to ``POST /api/v1/search``.
     :param payload: Parsed JSON dictionary from ``POST /api/v1/search``.
-    :param max_chars: Maximum characters per result content line (``0`` disables truncation).
 
     :return: Multi-line formatted block for the query and its top-k matches.
     """
@@ -102,10 +98,8 @@ def _format_query_block(
         return "\n".join(lines)
 
     for rank, item in enumerate(results, start=1):
-        # Collapse newlines so each ranked match stays on one scannable line; reserve 3 chars for "..." when capped.
+        # Collapse newlines so each ranked match stays on one scannable line without truncating content.
         preview = " ".join(str(item["content"]).split())
-        if max_chars and len(preview) > max_chars:
-            preview = f"{preview[: max_chars - 3].rstrip()}..."
         lines.append(
             f"  {rank}. [chunk_id={item['chunk_id']} | distance={float(item['distance']):.4f} "
             f"| type={item['chunk_type']}] {preview}"
@@ -162,7 +156,6 @@ def run_query_examples(
     client: httpx.Client,
     *,
     k: int = _DEFAULT_K,
-    max_chars: int = _DEFAULT_MAX_CHARS,
 ) -> str:
     """
     Execute all five representative queries against ``POST /api/v1/search`` and format the report.
@@ -172,7 +165,6 @@ def run_query_examples(
 
     :param client: Configured synchronous ``httpx.Client`` pointing at the backend API.
     :param k: Number of nearest neighbors to request per query (``1..50``).
-    :param max_chars: Maximum characters per result content line (``0`` disables truncation).
 
     :return: Complete formatted plain-text report.
     :raises RuntimeError: If ``POST /api/v1/search`` returns a non-200 status.
@@ -182,7 +174,7 @@ def run_query_examples(
         response = client.post(_SEARCH_ENDPOINT, json={"query": query, "k": k})
         if response.status_code != 200:
             raise RuntimeError(f"Search failed for {category!r} ({_format_error_detail(response)})")
-        blocks.append(_format_query_block(category, query, response.json(), max_chars=max_chars))
+        blocks.append(_format_query_block(category, query, response.json()))
     return "\n\n".join(blocks) + "\n"
 
 
@@ -211,12 +203,6 @@ def main(argv: list[str] | None = None, *, client: httpx.Client | None = None) -
         help=f"Top-k results per query ({_MIN_K}..{_MAX_K}, default: {_DEFAULT_K}).",
     )
     parser.add_argument(
-        "--max-chars",
-        type=int,
-        default=_DEFAULT_MAX_CHARS,
-        help="Max characters per result content line (0 = full content, default: 0).",
-    )
-    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -237,9 +223,6 @@ def main(argv: list[str] | None = None, *, client: httpx.Client | None = None) -
     if not (_MIN_K <= args.k <= _MAX_K):
         print(f"Error: --k must be between {_MIN_K} and {_MAX_K} (got {args.k}).", file=sys.stderr)
         return 1
-    if args.max_chars < 0:
-        print(f"Error: --max-chars must be >= 0 (got {args.max_chars}).", file=sys.stderr)
-        return 1
 
     # nullcontext preserves caller ownership of injected test clients while still closing CLI-created clients on exit.
     client_ctx = (
@@ -255,7 +238,7 @@ def main(argv: list[str] | None = None, *, client: httpx.Client | None = None) -
                     f"Seeded {args.budgets_path.name}: {ingested} ingested, {skipped} already present.",
                     file=sys.stderr,
                 )
-            report = run_query_examples(active_client, k=args.k, max_chars=args.max_chars)
+            report = run_query_examples(active_client, k=args.k)
     except (FileNotFoundError, ValueError, RuntimeError, httpx.HTTPError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

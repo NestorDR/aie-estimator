@@ -52,7 +52,25 @@ def _make_search_doubles(
         return_value=[] if matches is None else matches,
         side_effect=search_error,
     )
+    repository.search_hybrid = AsyncMock(
+        return_value=[] if matches is None else matches,
+        side_effect=search_error,
+    )
     return embedder, repository
+
+
+def _make_mock_tracer() -> tuple[MagicMock, MagicMock]:
+    """Build mocked OTel tracer/span pair for verifying ``rag.search`` attributes."""
+    mock_span = MagicMock()
+    mock_tracer = MagicMock()
+    mock_tracer.start_as_current_span.return_value.__enter__.return_value = mock_span
+    mock_tracer.start_as_current_span.return_value.__exit__.return_value = False
+    return mock_tracer, mock_span
+
+
+def _span_attrs(mock_span: MagicMock) -> dict[str, Any]:
+    """Extract recorded ``span.set_attribute(key, value)`` pairs as a dictionary."""
+    return {call.args[0]: call.args[1] for call in mock_span.set_attribute.call_args_list}
 
 
 def _build_client(
@@ -108,9 +126,11 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
     body = response.json()
     assert body["query"] == "OAuth2 fintech portal"
     assert body["k"] == 2
+    assert body["mode"] == "vector"
     assert isinstance(body["search_time_ms"], int)
     assert [item["chunk_id"] for item in body["results"]] == [42, 99]
     assert body["results"][0]["distance"] == pytest.approx(0.12)
+    assert body["results"][0]["score"] is None
 
     events = [entry["event"] for entry in logs]
     assert "search_query_started" in events
@@ -173,10 +193,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         iterative_scan="relaxed_order",
     )
 
-    mock_span = MagicMock()
-    mock_tracer = MagicMock()
-    mock_tracer.start_as_current_span.return_value.__enter__.return_value = mock_span
-    mock_tracer.start_as_current_span.return_value.__exit__.return_value = False
+    mock_tracer, mock_span = _make_mock_tracer()
 
     with patch.object(search_router, "_TRACER", mock_tracer):
         for client in _build_client(retriever=retriever):
@@ -194,7 +211,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         iterative_scan="relaxed_order",
     )
 
-    span_attrs = {call.args[0]: call.args[1] for call in mock_span.set_attribute.call_args_list}
+    span_attrs = _span_attrs(mock_span)
+    assert span_attrs["search.mode"] == "vector"
     assert span_attrs["search.has_filters"] is expected_has_filters
     assert span_attrs["search.filter_count"] == len(expected_filter_fields)
     assert span_attrs["search.filter_fields"] == expected_filter_fields
@@ -203,11 +221,13 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
     assert "Python" not in str(span_attrs)
 
     started_log = next(entry for entry in logs if entry["event"] == "search_query_started")
+    assert started_log["mode"] == "vector"
     assert started_log["has_filters"] is expected_has_filters
     assert started_log["filter_count"] == len(expected_filter_fields)
     assert started_log["filter_fields"] == expected_filter_fields
 
     completed_log = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert completed_log["mode"] == "vector"
     assert completed_log["has_filters"] is expected_has_filters
     assert completed_log["filter_count"] == len(expected_filter_fields)
 
@@ -223,6 +243,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "   "},
         {"query": "valid", "k": 0},
         {"query": "valid", "k": 51},
+        {"query": "valid", "mode": "keyword"},
         {"query": "valid", "unexpected": 1},
         {"query": "valid", "filters": {"unknown_filter": "x"}},
         {"query": "valid", "filters": {"client_sector": "gaming"}},
@@ -234,6 +255,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "whitespace-query",
         "k-zero",
         "k-above-max",
+        "unsupported-mode",
         "extra-field",
         "extra-filter-field",
         "invalid-filter-literal",
@@ -257,6 +279,56 @@ def test_search_rejects_invalid_payload_with_422(payload: dict[str, Any]) -> Non
     assert response.status_code == 422
     embedder.embed_one.assert_not_called()
     repository.search_by_cosine_distance.assert_not_called()
+    repository.search_hybrid.assert_not_called()
+
+
+def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> None:
+    """
+    GIVEN a POST /api/v1/search request with mode='hybrid' and an FTS-only match (distance=None)
+    WHEN the request succeeds
+    THEN search_hybrid runs, HTTP 200 returns mode='hybrid' with score and nullable distance, and telemetry records mode.
+    """
+    embedder, repository = _make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=77,
+                document_id=5,
+                chunk_type="budget_component",
+                content="HL7 FHIR R4 patient mapping",
+                metadata={"chunk_id": "HC-1::FHIR"},
+                distance=None,
+                score=1.0 / 61.0,
+            ),
+        ]
+    )
+
+    mock_tracer, mock_span = _make_mock_tracer()
+
+    with patch.object(search_router, "_TRACER", mock_tracer):
+        for client in _build_client(embedder=embedder, repository=repository):
+            with capture_logs() as logs:
+                response = client.post(_URL, json={"query": "HL7 FHIR R4", "k": 3, "mode": "hybrid"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["mode"] == "hybrid"
+    assert body["results"][0]["chunk_id"] == 77
+    assert body["results"][0]["distance"] is None
+    assert body["results"][0]["score"] == pytest.approx(1.0 / 61.0)
+    repository.search_by_cosine_distance.assert_not_called()
+    repository.search_hybrid.assert_awaited_once_with(
+        "HL7 FHIR R4",
+        [0.1] * EMBEDDING_DIMENSIONS,
+        k=3,
+        filters=None,
+        iterative_scan="strict_order",
+    )
+
+    span_attrs = _span_attrs(mock_span)
+    assert span_attrs["search.mode"] == "hybrid"
+    assert next(e for e in logs if e["event"] == "search_query_started")["mode"] == "hybrid"
+    assert next(e for e in logs if e["event"] == "search_query_completed")["mode"] == "hybrid"
+    assert "HL7 FHIR R4" not in str(logs)
 
 
 def test_unversioned_search_route_returns_404() -> None:
@@ -289,9 +361,13 @@ def test_search_returns_503_when_embedder_is_none() -> None:
     """
     _, repository = _make_search_doubles()
     for client in _build_client(embedder=None, repository=repository):
-        response = client.post(_URL, json={"query": "OAuth2"})
+        with capture_logs() as logs:
+            response = client.post(_URL, json={"query": "OAuth2", "mode": "hybrid"})
     assert response.status_code == 503
     assert "not available" in response.json()["detail"].lower()
+    failed_log = next(entry for entry in logs if entry["event"] == "search_query_failed")
+    assert failed_log["mode"] == "hybrid"
+    assert failed_log["reason"] == "embedder_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -334,7 +410,10 @@ def test_search_maps_upstream_and_db_errors_to_sanitized_responses(
     )
 
     for client in _build_client(embedder=embedder, repository=repository):
-        response = client.post(_URL, json={"query": "OAuth2"})
+        with capture_logs() as logs:
+            response = client.post(_URL, json={"query": "OAuth2"})
 
     assert response.status_code == expected_status
     assert "secret" not in response.json()["detail"].lower()
+    failed_log = next(entry for entry in logs if entry["event"] == "search_query_failed")
+    assert failed_log["mode"] == "vector"

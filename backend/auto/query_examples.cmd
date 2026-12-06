@@ -26,7 +26,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
 :: FLAGS EXPLANATION (passed through via %*):
 :: --base-url ............: FastAPI backend base URL (default: http://127.0.0.1:8000)
 :: --k ...................: Top-k results per query (1..50, default: 5)
-:: --max-chars ...........: Max chars per result content line (0 = full content, default: 0)
 :: --ingest ..............: Idempotently seed sample budgets before searching
 :: --budgets-path ........: Sample budgets JSON path used with --ingest
 :: --output ..............: Optional UTF-8 file path to save the formatted report

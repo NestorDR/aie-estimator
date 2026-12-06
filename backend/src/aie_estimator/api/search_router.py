@@ -52,8 +52,8 @@ router = APIRouter(
     "/search",
     response_model=SearchResponse,
     status_code=status.HTTP_200_OK,
-    summary="Semantic search over ingested chunks",
-    description="Embed the query and return the top-k persisted chunks ordered by ascending cosine distance.",
+    summary="Semantic and hybrid search over ingested chunks",
+    description="Embed the query and return top-k matched chunks using vector similarity or hybrid semantic and full-text rank fusion.",
 )
 async def search_chunks(
     request: SearchRequest,
@@ -61,9 +61,9 @@ async def search_chunks(
     settings: Settings = Depends(get_settings),
 ) -> SearchResponse:
     """
-    Return the top-``k`` chunks closest to ``request.query`` by cosine distance.
+    Return the top-``k`` chunks matching ``request.query`` via ``request.mode``.
 
-    :param request: Validated search request containing ``query`` and ``k``.
+    :param request: Validated search request containing ``query``, ``k``, ``mode``, and optional ``filters``.
     :param retriever: ``SemanticRetriever`` wired via FastAPI DI.
     :param settings: Application settings providing the embedding model name.
 
@@ -80,6 +80,7 @@ async def search_chunks(
     effective_iterative_scan = retriever.iterative_scan if has_filters else "off"
 
     with _TRACER.start_as_current_span("rag.search") as span:
+        span.set_attribute("search.mode", request.mode)
         span.set_attribute("search.k", request.k)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
@@ -90,6 +91,7 @@ async def search_chunks(
         # Log query_length and structural filter fields instead of raw query text or filter values to keep logs PII-safe.
         log.info(
             "search_query_started",
+            mode=request.mode,
             k=request.k,
             query_length=query_length,
             has_filters=has_filters,
@@ -101,11 +103,12 @@ async def search_chunks(
             response = await retriever.search(
                 query=request.query,
                 k=request.k,
+                mode=request.mode,
                 filters=request.filters,
             )
         except RetrieverUnavailableError as e:
             # Expected unconfigured state (OPENAI_API_KEY unset): log reason without recording an error exception on the span.
-            log.error("search_query_failed", reason="embedder_unavailable", k=request.k)
+            log.error("search_query_failed", mode=request.mode, reason="embedder_unavailable", k=request.k)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(e),
@@ -119,6 +122,7 @@ async def search_chunks(
             # Truncated message: upstream/driver errors can echo request payloads, so keep logs bounded.
             log.error(
                 "search_query_failed",
+                mode=request.mode,
                 reason=reason,
                 k=request.k,
                 error_type=type(e).__name__,
@@ -130,6 +134,7 @@ async def search_chunks(
         span.set_attribute("search.time_ms", response.search_time_ms)
         log.info(
             "search_query_completed",
+            mode=response.mode,
             k=response.k,
             results_count=len(response.results),
             search_time_ms=response.search_time_ms,

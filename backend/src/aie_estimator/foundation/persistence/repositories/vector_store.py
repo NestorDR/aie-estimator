@@ -1,12 +1,13 @@
 # src/aie_estimator/foundation/persistence/repositories/vector_store.py
 
 """
-Async raw-SQL repository for ``public.documents`` and ``public.chunks`` vector persistence.
+Async raw-SQL repository for ``public.documents`` and ``public.chunks`` vector and hybrid persistence.
 
 Owns single-transaction atomic document + chunk writes, race-safe ``source_path`` conflict
 detection via ``INSERT ... ON CONFLICT DO NOTHING RETURNING``, explicit ``pgvector.Vector``
-chunk persistence, and ``pgvector.HalfVector`` cosine-distance (``<=>``) retrieval aligned with
-the ``halfvec_cosine_ops`` HNSW expression index.
+chunk persistence, ``pgvector.HalfVector`` cosine-distance (``<=>``) retrieval aligned with
+the ``halfvec_cosine_ops`` HNSW expression index, and single-CTE hybrid RRF retrieval combining
+dense cosine similarity with ``'english'`` full-text search.
 """
 
 # --- Python Standard Library ---
@@ -24,12 +25,25 @@ from pydantic import BaseModel, ConfigDict, Field
 import structlog
 
 # --- App modules ---
-from aie_estimator.schemas.search import SearchFilters
+from aie_estimator.schemas.search import SearchFilters, SearchMode
 from aie_estimator.settings import IterativeScanMode
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
 EMBEDDING_DIMENSIONS: Final[int] = 1536
+# Reciprocal Rank Fusion (RRF) combines vector and full-text lists using ordinal rank positions:
+#   score = COALESCE(1.0 / (_RRF_K + vec_rank), 0.0) + COALESCE(1.0 / (_RRF_K + fts_rank), 0.0)
+# where:
+#   - vec_rank (vector rank): 1-based position (1, 2, 3, ...) in the cosine-distance candidate list (1 = closest embedding).
+#   - fts_rank (full-text search rank): 1-based position (1, 2, 3, ...) in the PostgreSQL full-text search (ts_rank_cd) candidate list (1 = best keyword match).
+#   - When a chunk appears in only one list, its rank in the other is NULL and contributes 0.0 via COALESCE(..., 0.0).
+# Rank-based fusion avoids fragile min-max normalization or corpus-specific weights across incompatible scales
+# (cosine distance in [0, 2] where lower is better vs. unbounded ts_rank_cd where higher is better).
+# _RRF_K = 60 is the standard damping constant: it smooths the gap between rank #1 and #2/#3 so a single-leg
+# spike (1/61 = 0.01639) is beaten by a chunk corroborated across both searches (#3 + #2 = 0.03200).
+_RRF_K: Final[int] = 60
+_HYBRID_CANDIDATE_MULTIPLIER: Final[int] = 4
+_MIN_HYBRID_CANDIDATES: Final[int] = 20
 
 
 # region Models
@@ -74,11 +88,12 @@ class ChunkInsert(ChunkBaseModel):
 
 
 class ChunkMatch(ChunkBaseModel):
-    """Immutable search result row returned by ``VectorStoreRepository.search_by_cosine_distance``."""
+    """Immutable search result row returned by ``VectorStoreRepository`` search methods."""
 
     id: int
     document_id: int
-    distance: float
+    distance: float | None = None
+    score: float | None = None
 
 
 # endregion Models
@@ -105,15 +120,15 @@ _INSERT_CHUNK_SQL: Final[Composed] = SQL(
 ).format(chunks_table=CHUNKS_TABLE)
 
 # Single-expression ORDER BY matches ix_chunks_embedding_hnsw_halfvec_cosine for HNSW Index Scan eligibility.
-# Unconditional INNER JOIN keeps one SQL shape for unfiltered, filtered, and future hybrid queries.
+# Unconditional INNER JOIN keeps one SQL shape for both unfiltered and filtered searches.
 _SEARCH_CHUNKS_SELECT_SQL: Final[Composed] = SQL(
     "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
-    "(c.embedding::halfvec(1536)) <=> %s AS distance "
+    "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance "
     "FROM {chunks_table} c "
     "INNER JOIN {documents_table} d ON d.id = c.document_id"
 ).format(chunks_table=CHUNKS_TABLE, documents_table=DOCUMENTS_TABLE)
 _SEARCH_CHUNKS_ORDER_LIMIT_SQL: Final[SQL] = SQL(
-    "ORDER BY (c.embedding::halfvec(1536)) <=> %s ASC LIMIT %s;"
+    "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC LIMIT %(k)s;"
 )
 # Allowlist GUC statements as static SQL literals because PostgreSQL SET LOCAL does not accept bind parameters.
 _ITERATIVE_SCAN_SQL: Final[dict[IterativeScanMode, SQL | None]] = {
@@ -122,25 +137,68 @@ _ITERATIVE_SCAN_SQL: Final[dict[IterativeScanMode, SQL | None]] = {
     "relaxed_order": SQL("SET LOCAL hnsw.iterative_scan = 'relaxed_order';"),
 }
 
+# plainto_tsquery('english', ...) is chosen over websearch_to_tsquery because users write plain prose, not
+# Google-style `-exclusion` / `"quotes"` operator syntax, and it never raises syntax errors on punctuation.
+# FULL OUTER JOIN + COALESCE preserves graceful fallback to vector order on 0 FTS hits and keeps FTS-only hits (distance=None).
+_HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
+    "WITH query_ts AS ("
+    "SELECT plainto_tsquery('english', %(query_text)s) AS q"
+    "), "
+    "vector_candidates AS ("
+    "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
+    "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance, "
+    "ROW_NUMBER() OVER (ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC) AS vec_rank "
+    "FROM {chunks_table} c "
+    "INNER JOIN {documents_table} d ON d.id = c.document_id "
+    "WHERE {vector_where} "
+    "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC "
+    "LIMIT %(candidate_limit)s"
+    "), "
+    "fts_candidates AS ("
+    "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
+    "ROW_NUMBER() OVER ("
+    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_ts.q) DESC, c.id ASC"
+    ") AS fts_rank "
+    "FROM {chunks_table} c "
+    "INNER JOIN {documents_table} d ON d.id = c.document_id "
+    "CROSS JOIN query_ts "
+    "WHERE {fts_where} "
+    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_ts.q) DESC, c.id ASC "
+    "LIMIT %(candidate_limit)s"
+    ") "
+    "SELECT "
+    "COALESCE(v.id, f.id) AS id, "
+    "COALESCE(v.document_id, f.document_id) AS document_id, "
+    "COALESCE(v.chunk_type, f.chunk_type) AS chunk_type, "
+    "COALESCE(v.content, f.content) AS content, "
+    "COALESCE(v.metadata, f.metadata) AS metadata, "
+    "v.distance AS distance, "
+    "(COALESCE(1.0 / (%(rrf_k)s + v.vec_rank), 0.0) + COALESCE(1.0 / (%(rrf_k)s + f.fts_rank), 0.0))::float8 AS score "
+    "FROM vector_candidates v "
+    "FULL OUTER JOIN fts_candidates f ON v.id = f.id "
+    "ORDER BY score DESC, v.distance ASC NULLS LAST, id ASC "
+    "LIMIT %(k)s;"
+)
 
-def _build_filtered_search_query(filters: SearchFilters | None) -> tuple[Composed, list[Any]]:
+
+def _build_filter_predicates(filters: SearchFilters | None) -> tuple[list[SQL], dict[str, Any]]:
     """
-    Assemble the parameterized ``chunks INNER JOIN documents`` cosine search query and filter params.
+    Build shared parameterized relational and JSONB filter predicates for chunk search queries.
 
     :param filters: Optional validated metadata filters.
 
-    :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds the ``WHERE`` clause.
+    :return: Tuple of ``(predicates, filter_params)`` for ``WHERE`` clause composition.
     """
-    predicates: list[SQL] = [SQL("c.embedding IS NOT NULL")]
-    filter_params: list[Any] = []
+    predicates: list[SQL] = []
+    filter_params: dict[str, Any] = {}
 
     if filters is not None:
         if filters.chunk_type is not None:
-            predicates.append(SQL("c.chunk_type = %s"))
-            filter_params.append(filters.chunk_type)
+            predicates.append(SQL("c.chunk_type = %(chunk_type)s"))
+            filter_params["chunk_type"] = filters.chunk_type
         if filters.document_type is not None:
-            predicates.append(SQL("d.document_type = %s"))
-            filter_params.append(filters.document_type)
+            predicates.append(SQL("d.document_type = %(document_type)s"))
+            filter_params["document_type"] = filters.document_type
 
         doc_contains: dict[str, Any] = {}
         if filters.client_sector is not None:
@@ -148,26 +206,86 @@ def _build_filtered_search_query(filters: SearchFilters | None) -> tuple[Compose
         if filters.main_technology is not None:
             doc_contains["main_technology"] = filters.main_technology
         if doc_contains:
-            predicates.append(SQL("d.metadata @> %s"))
-            filter_params.append(Jsonb(doc_contains))
+            predicates.append(SQL("d.metadata @> %(doc_contains)s"))
+            filter_params["doc_contains"] = Jsonb(doc_contains)
 
         if filters.year_min is not None or filters.year_max is not None:
             # Guard numeric casts once so heterogeneous documents never fail with InvalidTextRepresentation.
             predicates.append(SQL("jsonb_typeof(d.metadata -> 'year') = 'number'"))
             if filters.year_min is not None:
-                predicates.append(SQL("(d.metadata ->> 'year')::integer >= %s"))
-                filter_params.append(filters.year_min)
+                predicates.append(SQL("(d.metadata ->> 'year')::integer >= %(year_min)s"))
+                filter_params["year_min"] = filters.year_min
             if filters.year_max is not None:
-                predicates.append(SQL("(d.metadata ->> 'year')::integer <= %s"))
-                filter_params.append(filters.year_max)
+                predicates.append(SQL("(d.metadata ->> 'year')::integer <= %(year_max)s"))
+                filter_params["year_max"] = filters.year_max
 
-    where_clause = SQL(" AND ").join(predicates)
+    return predicates, filter_params
+
+
+def _build_filtered_search_query(filters: SearchFilters | None) -> tuple[Composed, dict[str, Any]]:
+    """
+    Assemble the parameterized ``chunks INNER JOIN documents`` cosine search query and filter params.
+
+    :param filters: Optional validated metadata filters.
+
+    :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds the ``WHERE`` clause.
+    """
+    filter_predicates, filter_params = _build_filter_predicates(filters)
+    where_clause = SQL(" AND ").join([SQL("c.embedding IS NOT NULL"), *filter_predicates])
     composed = SQL("{select_sql} WHERE {where_clause} {order_limit_sql}").format(
         select_sql=_SEARCH_CHUNKS_SELECT_SQL,
         where_clause=where_clause,
         order_limit_sql=_SEARCH_CHUNKS_ORDER_LIMIT_SQL,
     )
     return composed, filter_params
+
+
+def _build_hybrid_search_query(filters: SearchFilters | None) -> tuple[Composed, dict[str, Any]]:
+    """
+    Assemble the single-CTE hybrid vector + English full-text RRF query and shared filter params.
+
+    :param filters: Optional validated metadata filters applied identically to both CTE legs.
+
+    :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds shared filters.
+    """
+    filter_predicates, filter_params = _build_filter_predicates(filters)
+    vector_where = SQL(" AND ").join([SQL("c.embedding IS NOT NULL"), *filter_predicates])
+    # Expression to_tsvector('english', c.content) must match ix_chunks_content_fts_gin so PostgreSQL selects GIN.
+    fts_where = SQL(" AND ").join([SQL("to_tsvector('english', c.content) @@ query_ts.q"), *filter_predicates])
+    composed = _HYBRID_SEARCH_TEMPLATE_SQL.format(
+        chunks_table=CHUNKS_TABLE,
+        documents_table=DOCUMENTS_TABLE,
+        vector_where=vector_where,
+        fts_where=fts_where,
+    )
+    return composed, filter_params
+
+
+def _validate_search_inputs(
+    *,
+    k: int,
+    query_vector: Sequence[float],
+    iterative_scan: IterativeScanMode,
+    query_text: str | None = None,
+) -> None:
+    """
+    Validate repository search inputs before acquiring a pooled database connection.
+
+    :param k: Requested top-k result count.
+    :param query_vector: Dense query embedding.
+    :param iterative_scan: Configured ``hnsw.iterative_scan`` mode.
+    :param query_text: Optional raw query text required for hybrid search.
+
+    :raises ValueError: When any argument violates search preconditions.
+    """
+    if query_text is not None and not query_text.strip():
+        raise ValueError("query_text cannot be empty.")
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}.")
+    if len(query_vector) != EMBEDDING_DIMENSIONS:
+        raise ValueError(f"query_vector must have {EMBEDDING_DIMENSIONS} dimensions, got {len(query_vector)}.")
+    if iterative_scan not in _ITERATIVE_SCAN_SQL:
+        raise ValueError(f"Unsupported iterative_scan mode: {iterative_scan!r}.")
 
 
 class DuplicateDocumentError(Exception):
@@ -277,6 +395,56 @@ class VectorStoreRepository:
         )
         return document_id
 
+    async def _execute_chunk_search(
+        self,
+        *,
+        mode: SearchMode,
+        search_sql: Composed,
+        params: dict[str, Any],
+        k: int,
+        filters: SearchFilters | None,
+        iterative_scan: IterativeScanMode,
+    ) -> list[ChunkMatch]:
+        """
+        Execute a parameterized search query inside a transaction with optional ``hnsw.iterative_scan``.
+
+        :param mode: Retrieval mode label for structured telemetry.
+        :param search_sql: Composed parameterized SQL query returning ``ChunkMatch`` columns.
+        :param params: Named query bind parameters.
+        :param k: Requested maximum result count.
+        :param filters: Optional metadata filters controlling ``hnsw.iterative_scan`` activation.
+        :param iterative_scan: Configured ``hnsw.iterative_scan`` mode when filters are active.
+
+        :return: Ordered list of immutable ``ChunkMatch`` records.
+        """
+        active_fields = filters.active_field_names() if filters is not None else ()
+        has_filters = bool(active_fields)
+        filter_count = len(active_fields)
+        effective_iterative_scan: IterativeScanMode = iterative_scan if has_filters else "off"
+        scan_sql = _ITERATIVE_SCAN_SQL[effective_iterative_scan]
+
+        async with (
+            self._pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
+        ):
+            if scan_sql is not None:
+                # SET LOCAL scopes hnsw.iterative_scan to this transaction so pooled connections never retain it.
+                await cur.execute(scan_sql)
+            await cur.execute(search_sql, params)
+            matches = await cur.fetchall()
+
+        log.info(
+            "vector_chunks_searched",
+            mode=mode,
+            k=k,
+            results_count=len(matches),
+            has_filters=has_filters,
+            filter_count=filter_count,
+            iterative_scan=effective_iterative_scan,
+        )
+        return matches
+
     async def search_by_cosine_distance(
         self,
         query_vector: Sequence[float],
@@ -296,41 +464,68 @@ class VectorStoreRepository:
         :return: Ordered list of immutable ``ChunkMatch`` records.
         :raises ValueError: If ``k < 1``, ``query_vector`` does not have 1536 dimensions, or ``iterative_scan`` is invalid.
         """
-        if k < 1:
-            raise ValueError(f"k must be >= 1, got {k}.")
-        if len(query_vector) != EMBEDDING_DIMENSIONS:
-            raise ValueError(f"query_vector must have {EMBEDDING_DIMENSIONS} dimensions, got {len(query_vector)}.")
-        if iterative_scan not in _ITERATIVE_SCAN_SQL:
-            raise ValueError(f"Unsupported iterative_scan mode: {iterative_scan!r}.")
-
-        active_fields = filters.active_field_names() if filters is not None else ()
-        has_filters = bool(active_fields)
-        filter_count = len(active_fields)
-        effective_iterative_scan: IterativeScanMode = iterative_scan if has_filters else "off"
-        scan_sql = _ITERATIVE_SCAN_SQL[effective_iterative_scan]
-
+        _validate_search_inputs(k=k, query_vector=query_vector, iterative_scan=iterative_scan)
         search_sql, filter_params = _build_filtered_search_query(filters)
         # Bind HalfVector so PostgreSQL matches the (embedding::halfvec(1536)) expression index instead of falling back to Seq Scan.
-        query_halfvec = HalfVector(query_vector)
-        params: tuple[Any, ...] = (query_halfvec, *filter_params, query_halfvec, k)
-
-        async with (
-            self._pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
-        ):
-            if scan_sql is not None:
-                # SET LOCAL scopes hnsw.iterative_scan to this transaction so pooled connections never retain it.
-                await cur.execute(scan_sql)
-            await cur.execute(search_sql, params)
-            matches = await cur.fetchall()
-
-        log.info(
-            "vector_chunks_searched",
+        params: dict[str, Any] = {
+            "query_halfvec": HalfVector(query_vector),
+            "k": k,
+            **filter_params,
+        }
+        return await self._execute_chunk_search(
+            mode="vector",
+            search_sql=search_sql,
+            params=params,
             k=k,
-            results_count=len(matches),
-            has_filters=has_filters,
-            filter_count=filter_count,
-            iterative_scan=effective_iterative_scan,
+            filters=filters,
+            iterative_scan=iterative_scan,
         )
-        return matches
+
+    async def search_hybrid(
+        self,
+        query_text: str,
+        query_vector: Sequence[float],
+        *,
+        k: int = 5,
+        filters: SearchFilters | None = None,
+        iterative_scan: IterativeScanMode = "strict_order",
+    ) -> list[ChunkMatch]:
+        """
+        Fuse dense ``halfvec(1536)`` cosine search and English full-text search via Reciprocal Rank Fusion (RRF).
+
+        :param query_text: Non-blank search query parsed with ``plainto_tsquery('english', ...)``.
+        :param query_vector: Dense 1536-dimensional query embedding.
+        :param k: Maximum number of matching chunks to return (must be >= 1).
+        :param filters: Optional relational and JSONB metadata filters applied to both legs.
+        :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
+
+        :return: Ordered list of immutable ``ChunkMatch`` records sorted by descending RRF ``score``.
+        :raises ValueError: If ``query_text`` is blank, ``k < 1``, ``query_vector`` is not 1536-dim, or ``iterative_scan`` is invalid.
+        """
+        _validate_search_inputs(
+            k=k,
+            query_vector=query_vector,
+            iterative_scan=iterative_scan,
+            query_text=query_text,
+        )
+        search_sql, filter_params = _build_hybrid_search_query(filters)
+        # Hybrid search runs two separate ranked queries (vector similarity and full-text match) and combines their ranks via RRF.
+        # Fetching only k rows from each query would drop chunks that rank high in one search (e.g., #1 on an exact acronym)
+        # but just outside top-k in the other; max(k * 4, 20) gives both lists enough overlap to combine accurately while keeping each CTE bounded (<= 200 rows since k <= 50).
+        candidate_limit = max(k * _HYBRID_CANDIDATE_MULTIPLIER, _MIN_HYBRID_CANDIDATES)
+        params: dict[str, Any] = {
+            "query_text": query_text,
+            "query_halfvec": HalfVector(query_vector),
+            "candidate_limit": candidate_limit,
+            "rrf_k": _RRF_K,
+            "k": k,
+            **filter_params,
+        }
+        return await self._execute_chunk_search(
+            mode="hybrid",
+            search_sql=search_sql,
+            params=params,
+            k=k,
+            filters=filters,
+            iterative_scan=iterative_scan,
+        )

@@ -1,10 +1,11 @@
 # src/aie_estimator/generation/rag/retriever.py
 """
-Async semantic k-nearest-neighbor retriever over PostgreSQL + ``pgvector``.
+Async semantic and hybrid retriever over PostgreSQL + ``pgvector``.
 
 Embeds natural-language queries with ``OpenAIEmbedder.embed_one`` (matching the
-``text-embedding-3-small`` space used at ingestion) and ranks persisted chunks by
-ascending cosine distance (``<=>``) via ``VectorStoreRepository``.
+``text-embedding-3-small`` space used at ingestion) and dispatches to
+``VectorStoreRepository.search_by_cosine_distance`` (``mode="vector"``) or
+``VectorStoreRepository.search_hybrid`` (``mode="hybrid"``).
 """
 
 # --- Python Standard Library ---
@@ -14,7 +15,7 @@ from typing import Final
 # --- App modules ---
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
-from aie_estimator.schemas.search import SearchFilters, SearchResponse, SearchResult
+from aie_estimator.schemas.search import SearchFilters, SearchMode, SearchResponse, SearchResult
 from aie_estimator.settings import IterativeScanMode
 
 _DETAIL_EMBEDDER_UNAVAILABLE: Final[str] = "Embedding service is not available."
@@ -51,13 +52,15 @@ class SemanticRetriever:
         *,
         query: str,
         k: int,
+        mode: SearchMode = "vector",
         filters: SearchFilters | None = None,
     ) -> SearchResponse:
         """
-        Embed ``query`` and return the top-``k`` closest chunks ordered by cosine distance.
+        Embed ``query`` and return top-``k`` chunks via vector cosine distance or hybrid RRF fusion.
 
         :param query: Normalized natural-language search query.
-        :param k: Maximum number of nearest chunks to return.
+        :param k: Maximum number of chunks to return.
+        :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param filters: Optional metadata filters constraining candidate chunks.
 
         :return: ``SearchResponse`` containing ranked ``SearchResult`` items and elapsed latency.
@@ -68,12 +71,21 @@ class SemanticRetriever:
 
         started_at = time.perf_counter()
         query_vector = await self._embedder.embed_one(query)
-        matches = await self._repository.search_by_cosine_distance(
-            query_vector,
-            k=k,
-            filters=filters,
-            iterative_scan=self.iterative_scan,
-        )
+        if mode == "hybrid":
+            matches = await self._repository.search_hybrid(
+                query,
+                query_vector,
+                k=k,
+                filters=filters,
+                iterative_scan=self.iterative_scan,
+            )
+        else:
+            matches = await self._repository.search_by_cosine_distance(
+                query_vector,
+                k=k,
+                filters=filters,
+                iterative_scan=self.iterative_scan,
+            )
         search_time_ms = int((time.perf_counter() - started_at) * 1000)
 
         results = [
@@ -83,6 +95,7 @@ class SemanticRetriever:
                 chunk_type=match.chunk_type,
                 content=match.content,
                 distance=match.distance,
+                score=match.score,
                 metadata=match.metadata,
             )
             for match in matches
@@ -90,6 +103,7 @@ class SemanticRetriever:
         return SearchResponse(
             query=query,
             k=k,
+            mode=mode,
             search_time_ms=search_time_ms,
             results=results,
         )
