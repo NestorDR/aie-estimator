@@ -4,7 +4,7 @@
 # --- Python Standard Library ---
 from collections.abc import Generator
 from typing import Any, Final
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # --- Third Party Libraries ---
 from fastapi.testclient import TestClient
@@ -15,12 +15,19 @@ import pytest
 from structlog.testing import capture_logs
 
 # --- App modules ---
-from aie_estimator.dependencies import get_embedder, get_vector_store_repository
+from aie_estimator.api import search_router
+from aie_estimator.dependencies import (
+    get_embedder,
+    get_semantic_retriever,
+    get_vector_store_repository,
+)
 from aie_estimator.foundation.persistence.repositories.vector_store import (
     EMBEDDING_DIMENSIONS,
     ChunkMatch,
     VectorStoreRepository,
 )
+from aie_estimator.generation.rag.retriever import SemanticRetriever
+from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
 
@@ -28,15 +35,39 @@ _URL: Final[str] = "/api/v1/search"
 _REQUEST: Final[httpx.Request] = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
 
 
+def _make_search_doubles(
+    *,
+    matches: list[ChunkMatch] | None = None,
+    embed_error: Exception | None = None,
+    search_error: Exception | None = None,
+) -> tuple[MagicMock, MagicMock]:
+    """Build mocked embedder and vector repository collaborators for router tests."""
+    embedder = MagicMock()
+    embedder.embed_one = AsyncMock(
+        return_value=[0.1] * EMBEDDING_DIMENSIONS,
+        side_effect=embed_error,
+    )
+    repository = MagicMock(spec=VectorStoreRepository)
+    repository.search_by_cosine_distance = AsyncMock(
+        return_value=[] if matches is None else matches,
+        side_effect=search_error,
+    )
+    return embedder, repository
+
+
 def _build_client(
     *,
-    embedder: Any,
-    repository: Any,
+    embedder: Any = None,
+    repository: Any = None,
+    retriever: SemanticRetriever | None = None,
 ) -> Generator[TestClient]:
-    """Yield a FastAPI ``TestClient`` with overridden embedder and vector store dependencies."""
+    """Yield a FastAPI ``TestClient`` with overridden search dependencies."""
     app = create_app(settings=Settings(app_env=Environment.TEST))
-    app.dependency_overrides[get_embedder] = lambda: embedder
-    app.dependency_overrides[get_vector_store_repository] = lambda: repository
+    if retriever is not None:
+        app.dependency_overrides[get_semantic_retriever] = lambda: retriever
+    else:
+        app.dependency_overrides[get_embedder] = lambda: embedder
+        app.dependency_overrides[get_vector_store_repository] = lambda: repository
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -48,11 +79,8 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 200 returns ranked results and telemetry excludes raw query text, vectors, and chunk content.
     """
-    embedder = MagicMock()
-    embedder.embed_one = AsyncMock(return_value=[0.1] * EMBEDDING_DIMENSIONS)
-    repository = MagicMock(spec=VectorStoreRepository)
-    repository.search_by_cosine_distance = AsyncMock(
-        return_value=[
+    embedder, repository = _make_search_doubles(
+        matches=[
             ChunkMatch(
                 id=42,
                 document_id=7,
@@ -98,10 +126,7 @@ def test_search_empty_corpus_returns_200_with_empty_results() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 200 returns results: [].
     """
-    embedder = MagicMock()
-    embedder.embed_one = AsyncMock(return_value=[0.0] * EMBEDDING_DIMENSIONS)
-    repository = MagicMock(spec=VectorStoreRepository)
-    repository.search_by_cosine_distance = AsyncMock(return_value=[])
+    embedder, repository = _make_search_doubles()
 
     for client in _build_client(embedder=embedder, repository=repository):
         response = client.post(_URL, json={"query": "empty corpus check"})
@@ -113,6 +138,85 @@ def test_search_empty_corpus_returns_200_with_empty_results() -> None:
 
 
 @pytest.mark.parametrize(
+    ("request_filters", "expected_has_filters", "expected_filter_fields", "expected_iterative_scan"),
+    [
+        (
+            {"client_sector": "finance", "main_technology": "Python", "year_min": 2022},
+            True,
+            ("client_sector", "main_technology", "year_min"),
+            "relaxed_order",
+        ),
+        ({}, False, (), "off"),
+    ],
+    ids=["active-filters", "empty-filters"],
+)
+def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
+    request_filters: dict[str, Any],
+    expected_has_filters: bool,
+    expected_filter_fields: tuple[str, ...],
+    expected_iterative_scan: str,
+) -> None:
+    """
+    GIVEN a POST /api/v1/search payload with active or empty SearchFilters and a custom retriever iterative_scan
+    WHEN the request succeeds
+    THEN filters are forwarded, rag.search span reads retriever.iterative_scan, and values are omitted from telemetry.
+
+    :param request_filters: Filter dictionary included in the search payload.
+    :param expected_has_filters: Expected boolean has_filters telemetry flag.
+    :param expected_filter_fields: Expected sorted active filter field names.
+    :param expected_iterative_scan: Expected effective iterative_scan mode recorded on the span.
+    """
+    embedder, repository = _make_search_doubles()
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        iterative_scan="relaxed_order",
+    )
+
+    mock_span = MagicMock()
+    mock_tracer = MagicMock()
+    mock_tracer.start_as_current_span.return_value.__enter__.return_value = mock_span
+    mock_tracer.start_as_current_span.return_value.__exit__.return_value = False
+
+    with patch.object(search_router, "_TRACER", mock_tracer):
+        for client in _build_client(retriever=retriever):
+            with capture_logs() as logs:
+                response = client.post(
+                    _URL,
+                    json={"query": "OAuth2 fintech portal", "k": 4, "filters": request_filters},
+                )
+
+    assert response.status_code == 200
+    repository.search_by_cosine_distance.assert_awaited_once_with(
+        [0.1] * EMBEDDING_DIMENSIONS,
+        k=4,
+        filters=SearchFilters.model_validate(request_filters),
+        iterative_scan="relaxed_order",
+    )
+
+    span_attrs = {call.args[0]: call.args[1] for call in mock_span.set_attribute.call_args_list}
+    assert span_attrs["search.has_filters"] is expected_has_filters
+    assert span_attrs["search.filter_count"] == len(expected_filter_fields)
+    assert span_attrs["search.filter_fields"] == expected_filter_fields
+    assert span_attrs["search.iterative_scan"] == expected_iterative_scan
+    assert "finance" not in str(span_attrs)
+    assert "Python" not in str(span_attrs)
+
+    started_log = next(entry for entry in logs if entry["event"] == "search_query_started")
+    assert started_log["has_filters"] is expected_has_filters
+    assert started_log["filter_count"] == len(expected_filter_fields)
+    assert started_log["filter_fields"] == expected_filter_fields
+
+    completed_log = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert completed_log["has_filters"] is expected_has_filters
+    assert completed_log["filter_count"] == len(expected_filter_fields)
+
+    serialized_logs = str(logs)
+    assert "finance" not in serialized_logs
+    assert "Python" not in serialized_logs
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         {"query": ""},
@@ -120,8 +224,22 @@ def test_search_empty_corpus_returns_200_with_empty_results() -> None:
         {"query": "valid", "k": 0},
         {"query": "valid", "k": 51},
         {"query": "valid", "unexpected": 1},
+        {"query": "valid", "filters": {"unknown_filter": "x"}},
+        {"query": "valid", "filters": {"client_sector": "gaming"}},
+        {"query": "valid", "filters": {"main_technology": "   "}},
+        {"query": "valid", "filters": {"year_min": 2025, "year_max": 2024}},
     ],
-    ids=["empty-query", "whitespace-query", "k-zero", "k-above-max", "extra-field"],
+    ids=[
+        "empty-query",
+        "whitespace-query",
+        "k-zero",
+        "k-above-max",
+        "extra-field",
+        "extra-filter-field",
+        "invalid-filter-literal",
+        "blank-filter-string",
+        "inverted-year-range",
+    ],
 )
 def test_search_rejects_invalid_payload_with_422(payload: dict[str, Any]) -> None:
     """
@@ -131,10 +249,7 @@ def test_search_rejects_invalid_payload_with_422(payload: dict[str, Any]) -> Non
 
     :param payload: Invalid JSON request body.
     """
-    embedder = MagicMock()
-    embedder.embed_one = AsyncMock()
-    repository = MagicMock(spec=VectorStoreRepository)
-    repository.search_by_cosine_distance = AsyncMock()
+    embedder, repository = _make_search_doubles()
 
     for client in _build_client(embedder=embedder, repository=repository):
         response = client.post(_URL, json=payload)
@@ -172,7 +287,7 @@ def test_search_returns_503_when_embedder_is_none() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 503 is returned with a generic message.
     """
-    repository = MagicMock(spec=VectorStoreRepository)
+    _, repository = _make_search_doubles()
     for client in _build_client(embedder=None, repository=repository):
         response = client.post(_URL, json={"query": "OAuth2"})
     assert response.status_code == 503
@@ -213,14 +328,10 @@ def test_search_maps_upstream_and_db_errors_to_sanitized_responses(
     :param exc: Simulated exception.
     :param expected_status: Expected sanitized HTTP status code.
     """
-    embedder = MagicMock()
-    repository = MagicMock(spec=VectorStoreRepository)
-    if isinstance(exc, psycopg.Error):
-        embedder.embed_one = AsyncMock(return_value=[0.1] * EMBEDDING_DIMENSIONS)
-        repository.search_by_cosine_distance = AsyncMock(side_effect=exc)
-    else:
-        embedder.embed_one = AsyncMock(side_effect=exc)
-        repository.search_by_cosine_distance = AsyncMock()
+    embedder, repository = _make_search_doubles(
+        embed_error=None if isinstance(exc, psycopg.Error) else exc,
+        search_error=exc if isinstance(exc, psycopg.Error) else None,
+    )
 
     for client in _build_client(embedder=embedder, repository=repository):
         response = client.post(_URL, json={"query": "OAuth2"})

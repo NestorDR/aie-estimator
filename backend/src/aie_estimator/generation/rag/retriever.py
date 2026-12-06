@@ -14,7 +14,8 @@ from typing import Final
 # --- App modules ---
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
-from aie_estimator.schemas.search import SearchResponse, SearchResult
+from aie_estimator.schemas.search import SearchFilters, SearchResponse, SearchResult
+from aie_estimator.settings import IterativeScanMode
 
 _DETAIL_EMBEDDER_UNAVAILABLE: Final[str] = "Embedding service is not available."
 
@@ -31,23 +32,33 @@ class SemanticRetriever:
         *,
         repository: VectorStoreRepository,
         embedder: OpenAIEmbedder | None,
+        iterative_scan: IterativeScanMode = "strict_order",
     ) -> None:
         """
         Initialize the retriever with persistence and embedding collaborators.
 
         :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
         :param embedder: Async OpenAI embedder, or ``None`` when ``OPENAI_API_KEY`` is unset.
+        :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode forwarded for filtered searches.
         """
         # Keep embedder optional so search_router still opens the rag.search span and returns HTTP 503.
         self._repository = repository
         self._embedder = embedder
+        self.iterative_scan: Final[IterativeScanMode] = iterative_scan
 
-    async def search(self, *, query: str, k: int) -> SearchResponse:
+    async def search(
+        self,
+        *,
+        query: str,
+        k: int,
+        filters: SearchFilters | None = None,
+    ) -> SearchResponse:
         """
         Embed ``query`` and return the top-``k`` closest chunks ordered by cosine distance.
 
         :param query: Normalized natural-language search query.
         :param k: Maximum number of nearest chunks to return.
+        :param filters: Optional metadata filters constraining candidate chunks.
 
         :return: ``SearchResponse`` containing ranked ``SearchResult`` items and elapsed latency.
         :raises RetrieverUnavailableError: If the embedder is unconfigured.
@@ -57,7 +68,12 @@ class SemanticRetriever:
 
         started_at = time.perf_counter()
         query_vector = await self._embedder.embed_one(query)
-        matches = await self._repository.search_by_cosine_distance(query_vector, k=k)
+        matches = await self._repository.search_by_cosine_distance(
+            query_vector,
+            k=k,
+            filters=filters,
+            iterative_scan=self.iterative_scan,
+        )
         search_time_ms = int((time.perf_counter() - started_at) * 1000)
 
         results = [

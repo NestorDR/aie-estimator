@@ -32,6 +32,15 @@ from aie_estimator.settings import Environment, Settings
                 "WITH (m = 16, ef_construction = 200)",
             ),
         ),
+        (
+            "0005_documents_metadata_gin_index.sql",
+            (
+                "-- migrate: no-transaction",
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_documents_metadata_gin",
+                "ON public.documents",
+                "USING gin (metadata)",
+            ),
+        ),
     ],
 )
 def test_list_migration_scripts_includes_ordered_pure_sql_scripts(

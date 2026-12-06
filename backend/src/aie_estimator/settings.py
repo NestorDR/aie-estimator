@@ -26,6 +26,7 @@ from aie_estimator.utils.embeddings_utils import DEFAULT_EMBEDDING_DIMENSIONS, D
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 _TEST_PII_HASH_SALT: Final[str] = "test-pii-hash-salt"
+IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
 
 
 class Environment(str, Enum):
@@ -103,6 +104,7 @@ class Settings(BaseSettings):
     postgres_user: str = "estimator"
     postgres_password: SecretStr | None = None
     postgres_db: str = "estimator"
+    hnsw_iterative_scan: IterativeScanMode = "strict_order"
 
     # Offline catalog & ingestion settings
     catalog_path: Path = Path("data/catalog/catalog.yaml")

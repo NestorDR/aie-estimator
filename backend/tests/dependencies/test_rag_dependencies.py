@@ -79,13 +79,15 @@ def test_get_rag_ingestor_constructs_ingestor() -> None:
 
 def test_get_semantic_retriever_constructs_retriever() -> None:
     """
-    GIVEN a VectorStoreRepository and optional OpenAIEmbedder
+    GIVEN a VectorStoreRepository, optional OpenAIEmbedder, and Settings
     WHEN get_semantic_retriever is invoked
-    THEN a configured SemanticRetriever instance is returned.
+    THEN a configured SemanticRetriever instance is returned with hnsw_iterative_scan wired.
     """
     repository = MagicMock(spec=VectorStoreRepository)
     embedder = MagicMock(spec=OpenAIEmbedder)
+    settings = Settings(app_env=Environment.TEST, hnsw_iterative_scan="relaxed_order")
 
-    retriever = get_semantic_retriever(repository=repository, embedder=embedder)
+    retriever = get_semantic_retriever(repository=repository, embedder=embedder, settings=settings)
 
     assert isinstance(retriever, SemanticRetriever)
+    assert retriever.iterative_scan == "relaxed_order"

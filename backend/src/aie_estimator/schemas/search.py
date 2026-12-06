@@ -8,13 +8,75 @@ Models ``SearchRequest``, ``SearchResult``, and ``SearchResponse`` with
 """
 
 # --- Python Standard Library ---
-from typing import Any, Final
+from typing import Any, Final, Self
 
 # --- Third Party Libraries ---
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# --- App modules ---
+from aie_estimator.schemas.embeddings import Sector
 
 DEFAULT_SEARCH_K: Final[int] = 5
 MAX_SEARCH_K: Final[int] = 50
+
+
+class SearchFilters(BaseModel):
+    """Optional structured metadata filters constraining semantic search candidates."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    document_type: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter by document type (for example, 'historical_budget').",
+    )
+    chunk_type: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter by chunk category (for example, 'budget_component').",
+    )
+    client_sector: Sector | None = Field(
+        default=None,
+        description="Filter by client industry sector.",
+    )
+    main_technology: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter by primary technology stack.",
+    )
+    year_min: int | None = Field(
+        default=None,
+        ge=2000,
+        le=2100,
+        description="Inclusive lower bound for project year (set equal to year_max for an exact year).",
+    )
+    year_max: int | None = Field(
+        default=None,
+        ge=2000,
+        le=2100,
+        description="Inclusive upper bound for project year (set equal to year_min for an exact year).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_ranges(self) -> Self:
+        """
+        Enforce lower<=upper invariants across range filter fields.
+
+        :return: Validated ``SearchFilters`` instance.
+        :raises ValueError: When ``year_min`` exceeds ``year_max``.
+        """
+        if self.year_min is not None and self.year_max is not None and self.year_min > self.year_max:
+            raise ValueError("year_min must be less than or equal to year_max.")
+        return self
+
+    def active_field_names(self) -> tuple[str, ...]:
+        """
+        Return a sorted tuple of filter field names whose values are not ``None``.
+
+        :return: Sorted tuple of active filter field names (empty when no filters are set).
+        """
+        # Return sorted field names only (never values) so empty `filters: {}` behaves like `None` and telemetry stays PII-safe.
+        return tuple(sorted(name for name in type(self).model_fields if getattr(self, name) is not None))
 
 
 class SearchRequest(BaseModel):
@@ -30,6 +92,10 @@ class SearchRequest(BaseModel):
         le=MAX_SEARCH_K,
         description="Maximum number of nearest chunks to return (1-50).",
     )
+    filters: SearchFilters | None = Field(
+        default=None,
+        description="Optional metadata filters constraining search candidates.",
+    )
 
 
 class SearchResult(BaseModel):
@@ -37,13 +103,13 @@ class SearchResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    chunk_id: int = Field(ge=1, description="Primary key of the matched public.chunks row.")
-    document_id: int = Field(ge=1, description="Foreign key of the parent public.documents row.")
-    chunk_type: str = Field(min_length=1, description="Chunk category persisted in public.chunks.chunk_type.")
-    content: str = Field(min_length=1, description="Persisted chunk text content.")
+    chunk_id: int = Field(ge=1, description="Unique identifier of the matched chunk.")
+    document_id: int = Field(ge=1, description="Identifier of the parent document.")
+    chunk_type: str = Field(min_length=1, description="Category of the matched chunk.")
+    content: str = Field(min_length=1, description="Text content of the matched chunk.")
     # Unbounded float: floating-point rounding on identical vectors can produce tiny negative values (e.g. -1e-16).
-    distance: float = Field(description="Cosine distance (<=>) between query embedding and chunk embedding.")
-    metadata: dict[str, Any] = Field(default_factory=dict, description="Persisted JSONB chunk metadata.")
+    distance: float = Field(description="Cosine distance between query embedding and chunk embedding.")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Structured metadata attached to the chunk.")
 
 
 class SearchResponse(BaseModel):

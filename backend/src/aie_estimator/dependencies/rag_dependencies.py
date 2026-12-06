@@ -120,13 +120,19 @@ def get_rag_ingestor(
 def get_semantic_retriever(
     repository: VectorStoreRepository = Depends(get_vector_store_repository),
     embedder: OpenAIEmbedder | None = Depends(get_embedder),
+    settings: Settings = Depends(get_settings),
 ) -> SemanticRetriever:
     """
     Construct the ``SemanticRetriever`` bound to the active vector store repository.
 
     :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
     :param embedder: Optional ``OpenAIEmbedder`` (``None`` when ``OPENAI_API_KEY`` is unset).
+    :param settings: Application settings providing ``hnsw_iterative_scan``.
 
     :return: Configured ``SemanticRetriever`` instance.
     """
-    return SemanticRetriever(repository=repository, embedder=embedder)
+    return SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        iterative_scan=settings.hnsw_iterative_scan,
+    )

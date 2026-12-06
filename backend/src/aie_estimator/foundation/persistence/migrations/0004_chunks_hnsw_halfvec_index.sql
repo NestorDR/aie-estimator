@@ -1,6 +1,7 @@
 -- migrate: no-transaction
 -- 0004_chunks_hnsw_halfvec_index.sql
--- Session 8 Topic 1: Concurrent full HNSW halfvec(1536) cosine expression index on public.chunks.
+-- Concurrent full HNSW halfvec(1536) cosine expression index on public.chunks.
+-- HNSW: Hierarchical Navigable Small World graph
 -- Casts embedding::halfvec(1536) at index time to halve graph memory while keeping vector(1536) column precision.
 -- Omits WHERE embedding IS NOT NULL because pgvector HNSW already skips NULLs and full indexes match all query shapes.
 

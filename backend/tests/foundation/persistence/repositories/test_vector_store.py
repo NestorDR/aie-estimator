@@ -1,17 +1,18 @@
 # tests/foundation/persistence/repositories/test_vector_store.py
 
-"""Unit tests for ``VectorStoreRepository`` using mocked async pools and cursors."""
+"""Unit tests for ``VectorStoreRepository`` using a recording async pool stub."""
 
 # --- Python Standard Library ---
-from collections.abc import Awaitable, Callable
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
 
 # --- Third Party Libraries ---
 from pgvector import HalfVector, Vector
 from psycopg.types.json import Jsonb
 import pytest
+from structlog.testing import capture_logs
 
 # --- App modules ---
 from aie_estimator.foundation.persistence.repositories.vector_store import (
@@ -21,36 +22,60 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
     DuplicateDocumentError,
     VectorStoreRepository,
 )
+from aie_estimator.schemas.search import SearchFilters
+from aie_estimator.settings import IterativeScanMode
 
 
-def _make_mock_pool(cursor: MagicMock) -> tuple[MagicMock, list[bool]]:
-    """Build an async pool mock that records whether any transaction exited with an exception."""
-    conn = MagicMock()
-    rollback_flags: list[bool] = []
+class _RecordingAsyncPool:
+    """Minimal async pool/connection/cursor stub recording SQL calls, batch writes, and transaction outcomes."""
+
+    def __init__(
+        self,
+        *,
+        fetchone_results: Sequence[Any] = (),
+        fetchall_result: list[Any] | None = None,
+        executemany_error: Exception | None = None,
+    ) -> None:
+        self._fetchone_queue: deque[Any] = deque(fetchone_results)
+        self._fetchall_result: list[Any] = [] if fetchall_result is None else fetchall_result
+        self._executemany_error = executemany_error
+        self.connection_count = 0
+        self.rollback_flags: list[bool] = []
+        self.executed: list[tuple[Any, Any]] = []
+        self.executemany_calls: list[tuple[Any, list[Any]]] = []
 
     @asynccontextmanager
-    async def _cursor(*args: Any, **kwargs: Any):
-        yield cursor
+    async def connection(self) -> AsyncIterator[_RecordingAsyncPool]:
+        self.connection_count += 1
+        yield self
 
     @asynccontextmanager
-    async def _tx():
+    async def transaction(self) -> AsyncIterator[None]:
         try:
             yield
         except BaseException:
-            rollback_flags.append(True)
+            self.rollback_flags.append(True)
             raise
         else:
-            rollback_flags.append(False)
+            self.rollback_flags.append(False)
 
     @asynccontextmanager
-    async def _connection():
-        yield conn
+    async def cursor(self, *_args: Any, **_kwargs: Any) -> AsyncIterator[_RecordingAsyncPool]:
+        yield self
 
-    conn.cursor = _cursor
-    conn.transaction = _tx
-    pool = MagicMock()
-    pool.connection = _connection
-    return pool, rollback_flags
+    async def execute(self, sql: Any, params: Any = None) -> None:
+        self.executed.append((sql, params))
+
+    async def executemany(self, sql: Any, params_seq: Sequence[Any]) -> None:
+        self.executemany_calls.append((sql, list(params_seq)))
+        if self._executemany_error is not None:
+            raise self._executemany_error
+
+    async def fetchone(self) -> Any:
+        return self._fetchone_queue.popleft()
+
+    async def fetchall(self) -> list[Any]:
+        return self._fetchall_result
 
 
 def _unit_vector(first: float = 1.0) -> list[float]:
@@ -60,15 +85,12 @@ def _unit_vector(first: float = 1.0) -> list[float]:
 @pytest.mark.anyio
 async def test_find_document_id_returns_match_or_none() -> None:
     """
-    GIVEN a mocked pool returning a row or None for source_path lookup
+    GIVEN a recording pool returning a row or None for source_path lookup
     WHEN find_document_id is awaited
     THEN it returns the integer document id when present and None otherwise.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(side_effect=[(42,), None])
-    pool, _ = _make_mock_pool(cursor)
-    repo = VectorStoreRepository(pool)
+    pool = _RecordingAsyncPool(fetchone_results=[(42,), None])
+    repo = VectorStoreRepository(pool)  # type: ignore[arg-type]
 
     assert await repo.find_document_id("budgets/sample.json") == 42
     assert await repo.find_document_id("budgets/missing.json") is None
@@ -81,12 +103,8 @@ async def test_persist_document_with_chunks_wraps_vectors_and_returns_id() -> No
     WHEN persist_document_with_chunks is awaited
     THEN it inserts the document, batch-inserts chunks with pgvector.Vector and Jsonb, and returns document_id.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(return_value=(7,))
-    cursor.executemany = AsyncMock()
-    pool, rollback_flags = _make_mock_pool(cursor)
-    repo = VectorStoreRepository(pool)
+    pool = _RecordingAsyncPool(fetchone_results=[(7,)])
+    repo = VectorStoreRepository(pool)  # type: ignore[arg-type]
 
     chunks = [
         ChunkInsert(
@@ -111,15 +129,15 @@ async def test_persist_document_with_chunks_wraps_vectors_and_returns_id() -> No
     )
 
     assert document_id == 7
-    assert rollback_flags == [False]
-    cursor.execute.assert_awaited_once()
-    doc_params = cursor.execute.await_args.args[1]
+    assert pool.rollback_flags == [False]
+    assert len(pool.executed) == 1
+    doc_params = pool.executed[0][1]
     assert doc_params[0] == "budgets/bud-1.json"
     assert doc_params[1] == "historical_budget"
     assert isinstance(doc_params[2], Jsonb)
 
-    cursor.executemany.assert_awaited_once()
-    chunk_params = cursor.executemany.await_args.args[1]
+    assert len(pool.executemany_calls) == 1
+    chunk_params = pool.executemany_calls[0][1]
     assert len(chunk_params) == 2
     assert chunk_params[0][0] == 7
     assert chunk_params[0][1] == "budget_component"
@@ -135,13 +153,9 @@ async def test_persist_document_with_empty_chunks_skips_executemany() -> None:
     WHEN persist_document_with_chunks is awaited
     THEN it inserts the document row without invoking executemany.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(return_value=(11,))
-    cursor.executemany = AsyncMock()
-    pool, rollback_flags = _make_mock_pool(cursor)
+    pool = _RecordingAsyncPool(fetchone_results=[(11,)])
 
-    document_id = await VectorStoreRepository(pool).persist_document_with_chunks(
+    document_id = await VectorStoreRepository(pool).persist_document_with_chunks(  # type: ignore[arg-type]
         source_path="budgets/empty.json",
         document_type="historical_budget",
         doc_metadata={},
@@ -149,8 +163,8 @@ async def test_persist_document_with_empty_chunks_skips_executemany() -> None:
     )
 
     assert document_id == 11
-    assert rollback_flags == [False]
-    cursor.executemany.assert_not_called()
+    assert pool.rollback_flags == [False]
+    assert pool.executemany_calls == []
 
 
 @pytest.mark.anyio
@@ -160,14 +174,10 @@ async def test_persist_document_duplicate_raises_typed_conflict_with_existing_id
     WHEN persist_document_with_chunks is awaited
     THEN it queries the existing document_id in the same transaction and raises DuplicateDocumentError.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(side_effect=[None, (99,)])
-    cursor.executemany = AsyncMock()
-    pool, rollback_flags = _make_mock_pool(cursor)
+    pool = _RecordingAsyncPool(fetchone_results=[None, (99,)])
 
     with pytest.raises(DuplicateDocumentError, match=r"document_id=99") as exc_info:
-        await VectorStoreRepository(pool).persist_document_with_chunks(
+        await VectorStoreRepository(pool).persist_document_with_chunks(  # type: ignore[arg-type]
             source_path="budgets/dup.json",
             document_type="historical_budget",
             doc_metadata={},
@@ -176,8 +186,8 @@ async def test_persist_document_duplicate_raises_typed_conflict_with_existing_id
 
     assert exc_info.value.source_path == "budgets/dup.json"
     assert exc_info.value.document_id == 99
-    assert rollback_flags == [True]
-    cursor.executemany.assert_not_called()
+    assert pool.rollback_flags == [True]
+    assert pool.executemany_calls == []
 
 
 @pytest.mark.anyio
@@ -187,13 +197,10 @@ async def test_persist_document_duplicate_missing_fallback_raises_runtime_error(
     WHEN persist_document_with_chunks is awaited
     THEN it raises RuntimeError instead of returning a bogus document_id.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(side_effect=[None, None])
-    pool, _ = _make_mock_pool(cursor)
+    pool = _RecordingAsyncPool(fetchone_results=[None, None])
 
     with pytest.raises(RuntimeError, match=r"resolve existing document_id"):
-        await VectorStoreRepository(pool).persist_document_with_chunks(
+        await VectorStoreRepository(pool).persist_document_with_chunks(  # type: ignore[arg-type]
             source_path="budgets/race.json",
             document_type="historical_budget",
             doc_metadata={},
@@ -208,30 +215,29 @@ async def test_persist_document_rolls_back_transaction_when_chunk_insert_fails()
     WHEN persist_document_with_chunks is awaited
     THEN the transaction exits with an exception so PostgreSQL rolls back the document row.
     """
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchone = AsyncMock(return_value=(15,))
-    cursor.executemany = AsyncMock(side_effect=RuntimeError("chunk write failed"))
-    pool, rollback_flags = _make_mock_pool(cursor)
+    pool = _RecordingAsyncPool(
+        fetchone_results=[(15,)],
+        executemany_error=RuntimeError("chunk write failed"),
+    )
 
     chunks = [ChunkInsert(chunk_type="budget_component", content="x", embedding=_unit_vector())]
     with pytest.raises(RuntimeError, match=r"chunk write failed"):
-        await VectorStoreRepository(pool).persist_document_with_chunks(
+        await VectorStoreRepository(pool).persist_document_with_chunks(  # type: ignore[arg-type]
             source_path="budgets/fail.json",
             document_type="historical_budget",
             doc_metadata={},
             chunks=chunks,
         )
 
-    assert rollback_flags == [True]
+    assert pool.rollback_flags == [True]
 
 
 @pytest.mark.anyio
 async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> None:
     """
-    GIVEN a 1536-dimensional query vector and k >= 1
+    GIVEN a 1536-dimensional query vector, k >= 1, and no active filters
     WHEN search_by_cosine_distance is awaited
-    THEN it binds pgvector.HalfVector parameters against (embedding::halfvec(1536)) <=> %s and returns ChunkMatch rows.
+    THEN it queries chunks INNER JOIN documents without SET LOCAL and returns ChunkMatch rows.
     """
     expected = [
         ChunkMatch(
@@ -243,22 +249,134 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
             distance=0.12,
         )
     ]
-    cursor = MagicMock()
-    cursor.execute = AsyncMock()
-    cursor.fetchall = AsyncMock(return_value=expected)
-    pool, _ = _make_mock_pool(cursor)
+    pool = _RecordingAsyncPool(fetchall_result=expected)
 
-    matches = await VectorStoreRepository(pool).search_by_cosine_distance(_unit_vector(), k=3)
+    with capture_logs() as logs:
+        matches = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+            _unit_vector(),
+            k=3,
+            filters=SearchFilters(),
+        )
 
     assert matches == expected
-    cursor.execute.assert_awaited_once()
-    sql_query, params = cursor.execute.await_args.args
+    assert pool.rollback_flags == [False]
+    assert len(pool.executed) == 1
+    sql_query, params = pool.executed[0]
     sql_text = sql_query.as_string(None)
-    assert "(embedding::halfvec(1536)) <=> %s" in sql_text
-    assert "ORDER BY (embedding::halfvec(1536)) <=> %s ASC" in sql_text
+    assert 'INNER JOIN "public"."documents" d ON d.id = c.document_id' in sql_text
+    assert "(c.embedding::halfvec(1536)) <=> %s" in sql_text
+    assert "ORDER BY (c.embedding::halfvec(1536)) <=> %s ASC" in sql_text
     assert isinstance(params[0], HalfVector)
     assert isinstance(params[1], HalfVector)
     assert params[2] == 3
+    search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
+    assert len(search_logs) == 1
+    assert search_logs[0]["has_filters"] is False
+    assert search_logs[0]["filter_count"] == 0
+    assert search_logs[0]["iterative_scan"] == "off"
+
+
+@pytest.mark.anyio
+async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_safe_logs() -> None:
+    """
+    GIVEN SearchFilters exercising column equality, document JSONB @>, and year range bounds
+    WHEN search_by_cosine_distance is awaited with iterative_scan='strict_order'
+    THEN SET LOCAL runs in a transaction, jsonb_typeof guards year once, params bind in order, and logs omit values.
+    """
+    filters = SearchFilters(
+        document_type="historical_budget",
+        chunk_type="budget_component",
+        client_sector="finance",
+        main_technology="Python",
+        year_min=2022,
+        year_max=2025,
+    )
+    pool = _RecordingAsyncPool(fetchall_result=[])
+
+    with capture_logs() as logs:
+        matches = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+            _unit_vector(),
+            k=5,
+            filters=filters,
+            iterative_scan="strict_order",
+        )
+
+    assert matches == []
+    assert pool.rollback_flags == [False]
+    assert len(pool.executed) == 2
+
+    set_local_sql = pool.executed[0][0].as_string(None)
+    assert set_local_sql == "SET LOCAL hnsw.iterative_scan = 'strict_order';"
+
+    search_sql, params = pool.executed[1]
+    sql_text = search_sql.as_string(None)
+    assert "c.chunk_type = %s" in sql_text
+    assert "d.document_type = %s" in sql_text
+    assert "d.metadata @> %s" in sql_text
+    assert "c.metadata @>" not in sql_text
+    assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 1
+    assert "(d.metadata ->> 'year')::integer >= %s" in sql_text
+    assert "(d.metadata ->> 'year')::integer <= %s" in sql_text
+
+    assert isinstance(params[0], HalfVector)
+    assert params[1] == "budget_component"
+    assert params[2] == "historical_budget"
+    assert isinstance(params[3], Jsonb)
+    assert params[3].obj == {
+        "client_sector": "finance",
+        "main_technology": "Python",
+    }
+    assert params[4:6] == (2022, 2025)
+    assert isinstance(params[6], HalfVector)
+    assert params[7] == 5
+
+    search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
+    assert len(search_logs) == 1
+    assert search_logs[0]["has_filters"] is True
+    assert search_logs[0]["filter_count"] == 6
+    assert search_logs[0]["iterative_scan"] == "strict_order"
+    serialized_logs = str(logs)
+    for secret_value in ("finance", "Python"):
+        assert secret_value not in serialized_logs
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("iterative_scan", "expected_set_local"),
+    [
+        ("strict_order", "SET LOCAL hnsw.iterative_scan = 'strict_order';"),
+        ("relaxed_order", "SET LOCAL hnsw.iterative_scan = 'relaxed_order';"),
+        ("off", None),
+    ],
+    ids=["strict-order", "relaxed-order", "off"],
+)
+async def test_search_by_cosine_distance_iterative_scan_modes(
+    iterative_scan: IterativeScanMode,
+    expected_set_local: str | None,
+) -> None:
+    """
+    GIVEN an active filter and a configured iterative_scan mode
+    WHEN search_by_cosine_distance is awaited
+    THEN SET LOCAL runs inside the transaction for strict_order/relaxed_order and is skipped for off.
+
+    :param iterative_scan: Configured HNSW iterative scan mode.
+    :param expected_set_local: Expected SET LOCAL statement, or None when skipped.
+    """
+    pool = _RecordingAsyncPool(fetchall_result=[])
+
+    await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+        _unit_vector(),
+        k=5,
+        filters=SearchFilters(year_min=2024, year_max=2024),
+        iterative_scan=iterative_scan,
+    )
+
+    assert pool.rollback_flags == [False]
+    if expected_set_local is None:
+        assert len(pool.executed) == 1
+    else:
+        assert len(pool.executed) == 2
+        assert pool.executed[0][0].as_string(None) == expected_set_local
 
 
 @pytest.mark.anyio
@@ -287,6 +405,10 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
         (lambda repo: repo.search_by_cosine_distance([0.1] * 1536, k=0), r"k must be >= 1"),
         (lambda repo: repo.search_by_cosine_distance([], k=5), r"1536 dimensions"),
         (lambda repo: repo.search_by_cosine_distance([0.1] * 3, k=5), r"1536 dimensions"),
+        (
+            lambda repo: repo.search_by_cosine_distance([0.1] * 1536, k=5, iterative_scan="bogus"),  # type: ignore[arg-type]
+            r"Unsupported iterative_scan mode",
+        ),
     ],
     ids=[
         "find_blank_path",
@@ -295,6 +417,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
         "search_bad_k",
         "search_empty_vec",
         "search_bad_dims",
+        "search_bad_iterative_scan",
     ],
 )
 async def test_vector_store_validation_guards_fail_before_pool_access(
@@ -306,10 +429,10 @@ async def test_vector_store_validation_guards_fail_before_pool_access(
     WHEN repository methods are called
     THEN ValueError is raised before acquiring a database connection.
     """
-    pool = MagicMock()
-    repo = VectorStoreRepository(pool)
+    pool = _RecordingAsyncPool()
+    repo = VectorStoreRepository(pool)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match=error_pattern):
         await invoke(repo)
 
-    pool.connection.assert_not_called()
+    assert pool.connection_count == 0

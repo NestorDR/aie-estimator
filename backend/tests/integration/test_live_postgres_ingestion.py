@@ -11,14 +11,19 @@ pgvector extension/schema/HNSW halfvec index/pool codecs against a running estim
 
 # --- Python Standard Library ---
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 import sys
+from typing import Any
 from uuid import UUID
 
 # --- Third Party Libraries ---
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pgvector import Vector
+from pgvector import HalfVector, Vector
 import psycopg
+from psycopg_pool import AsyncConnectionPool
 import pytest
 
 # --- App modules ---
@@ -33,10 +38,21 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
 )
 from aie_estimator.ingestion.pii.forget import main as forget_main
 from aie_estimator.ingestion.pii.pseudonymizer import compute_pii_hash, resolve_pii_salt
+from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
 
 pytestmark = pytest.mark.live_db
+
+
+class _StubEmbedder:
+    """Deterministic embedder returning a fixed vector to avoid OpenAI API calls during live DB tests."""
+
+    def __init__(self, vector: list[float]) -> None:
+        self._vector = vector
+
+    async def embed_one(self, _text: str) -> list[float]:
+        return self._vector
 
 
 @pytest.fixture(scope="module")
@@ -183,12 +199,14 @@ def test_live_postgres_pgvector_schema(
         )
         assert {
             "ix_documents_source_path",
+            "ix_documents_metadata_gin",
             "ix_chunks_document_id",
             "ix_chunks_chunk_type",
             "ix_chunks_metadata_gin",
             "ix_chunks_embedding_hnsw_halfvec_cosine",
         }.issubset(indexes.keys())
         assert "UNIQUE INDEX" in indexes["ix_documents_source_path"]
+        assert "USING gin" in indexes["ix_documents_metadata_gin"]
         assert "USING gin" in indexes["ix_chunks_metadata_gin"]
         hnsw_def = indexes["ix_chunks_embedding_hnsw_halfvec_cosine"].lower()
         assert "using hnsw" in hnsw_def
@@ -343,6 +361,38 @@ async def test_live_postgres_vector_store_repository(
         await close_pool(pool)
 
 
+@asynccontextmanager
+async def _live_search_env(
+    dev_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    query_vec: list[float],
+    source_prefix: str,
+) -> AsyncIterator[tuple[AsyncConnectionPool, VectorStoreRepository, FastAPI, dict[str, Any] | None]]:
+    """Configure isolated live PostgreSQL search state, open pool, override embedder, and clean up rows on exit."""
+    monkeypatch.setenv("APP_ENV", "dev")
+    monkeypatch.setenv("ENABLE_EXACT_CACHE", "false")
+    monkeypatch.setenv("ENABLE_SEMANTIC_CACHE", "false")
+    monkeypatch.setenv("ENABLE_OTEL_TRACING", "false")
+
+    pool = await open_pool(dev_settings)
+    repo = VectorStoreRepository(pool)
+    backend_options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else None
+    app = create_app()
+    app.dependency_overrides[get_embedder] = lambda: _StubEmbedder(query_vec)
+    like_pattern = f"{source_prefix}%"
+
+    try:
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE %s;", (like_pattern,))
+        yield pool, repo, app, backend_options
+    finally:
+        app.dependency_overrides.clear()
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE %s;", (like_pattern,))
+        await close_pool(pool)
+
+
 @pytest.mark.anyio
 async def test_live_postgres_search_endpoint(
     live_db_config: tuple[Settings, dict[str, str | int]],
@@ -357,29 +407,17 @@ async def test_live_postgres_search_endpoint(
     :param monkeypatch: Pytest monkeypatch fixture.
     """
     dev_settings, _ = live_db_config
-    monkeypatch.setenv("APP_ENV", "dev")
-    monkeypatch.setenv("ENABLE_EXACT_CACHE", "false")
-    monkeypatch.setenv("ENABLE_SEMANTIC_CACHE", "false")
-    monkeypatch.setenv("ENABLE_OTEL_TRACING", "false")
-
     source_path = "__live_test_search__/budget.json"
     near_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
     far_vec = [0.0, 1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
 
-    # Deterministic stub avoids OpenAI API key/spend while exercising real FastAPI DI, pool, and pgvector SQL.
-    class _StubEmbedder:
-        async def embed_one(self, _text: str) -> list[float]:
-            return near_vec
-
-    pool = await open_pool(dev_settings)
-    repo = VectorStoreRepository(pool)
-    backend_options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else None
-    app = create_app()
-    app.dependency_overrides[get_embedder] = lambda: _StubEmbedder()
-
-    try:
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=near_vec,
+        source_prefix="__live_test_search__/",
+    ) as (pool, repo, app, backend_options):
         async with pool.connection() as conn:
-            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_search__/%';")
             count_row = await (
                 await conn.execute("SELECT count(*) FROM public.chunks WHERE embedding IS NOT NULL;")
             ).fetchone()
@@ -419,8 +457,179 @@ async def test_live_postgres_search_endpoint(
             doc_results = [item for item in results if item["document_id"] == document_id]
             assert [item["chunk_type"] for item in doc_results] == ["budget_component", "budget_segment"]
             assert doc_results[0]["distance"] == pytest.approx(0.0)
-    finally:
-        app.dependency_overrides.clear()
+
+
+async def _seed_filtered_search_corpus(
+    repo: VectorStoreRepository,
+    *,
+    query_vec: list[float],
+    target_vec_a: list[float],
+    target_vec_b: list[float],
+) -> int:
+    """Seed distractor, heterogeneous transcript, and target finance documents for live filtered search tests."""
+    # Insert 45 close non-matching distractor chunks (> default hnsw.ef_search=40) to exercise iterative scan.
+    distractor_chunks = [
+        ChunkInsert(
+            chunk_type="budget_component",
+            content=f"Distractor industrial chunk {idx}",
+            embedding=[1.0, 0.001 * (idx + 1), *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+            metadata={"chunk_id": f"DIST::{idx}"},
+        )
+        for idx in range(45)
+    ]
+    await repo.persist_document_with_chunks(
+        source_path="__live_test_filtered__/distractors.json",
+        document_type="historical_budget",
+        doc_metadata={
+            "budget_id": "BUD-DIST",
+            "client_sector": "industrial",
+            "main_technology": "Java",
+            "year": 2021,
+        },
+        chunks=distractor_chunks,
+    )
+
+    # Insert a heterogeneous document with non-numeric year to verify jsonb_typeof(...) = 'number' guard.
+    await repo.persist_document_with_chunks(
+        source_path="__live_test_filtered__/transcript.txt",
+        document_type="transcript",
+        doc_metadata={
+            "client_sector": "finance",
+            "year": "not-a-number",
+        },
+        chunks=[
+            ChunkInsert(
+                chunk_type="transcript_topic",
+                content="Discovery transcript without numeric budget bounds",
+                embedding=target_vec_a,
+                metadata={"chunk_id": "MTG::1"},
+            )
+        ],
+    )
+
+    return await repo.persist_document_with_chunks(
+        source_path="__live_test_filtered__/target_finance.json",
+        document_type="historical_budget",
+        doc_metadata={
+            "budget_id": "BUD-FIN-2024",
+            "client_sector": "finance",
+            "main_technology": "Python",
+            "year": 2024,
+        },
+        chunks=[
+            ChunkInsert(
+                chunk_type="budget_component",
+                content="Finance OAuth2 gateway",
+                embedding=target_vec_a,
+                metadata={"chunk_id": "BUD-FIN-2024::AUTH"},
+            ),
+            ChunkInsert(
+                chunk_type="budget_component",
+                content="Finance ledger service",
+                embedding=target_vec_b,
+                metadata={"chunk_id": "BUD-FIN-2024::LEDGER"},
+            ),
+            ChunkInsert(
+                chunk_type="budget_segment",
+                content="Non-component segment summary",
+                embedding=query_vec,
+                metadata={"chunk_id": "BUD-FIN-2024::SEG"},
+            ),
+        ],
+    )
+
+
+@pytest.mark.anyio
+async def test_live_postgres_filtered_search_and_hnsw_iterative_scan(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance with heterogeneous documents and >40 distractor chunks
+    WHEN filtered searches execute via POST /api/v1/search and VectorStoreRepository with hnsw.iterative_scan
+    THEN document/chunk/range predicates filter accurately, selective HNSW queries return full LIMIT k without
+         truncation, SET LOCAL does not leak across pooled connections, and EXPLAIN ANALYZE uses the HNSW index.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+    target_vec_a = [0.6, 0.8, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+    target_vec_b = [0.5, 0.866, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_filtered__/",
+    ) as (pool, repo, app, backend_options):
+        target_doc_id = await _seed_filtered_search_corpus(
+            repo,
+            query_vec=query_vec,
+            target_vec_a=target_vec_a,
+            target_vec_b=target_vec_b,
+        )
+
+        # Verify selective filter + iterative_scan='strict_order' returns full k=2 matches without truncation.
+        filter_payload: dict[str, str | int] = {
+            "document_type": "historical_budget",
+            "chunk_type": "budget_component",
+            "client_sector": "finance",
+            "main_technology": "Python",
+            "year_min": 2023,
+            "year_max": 2025,
+        }
+        matched = await repo.search_by_cosine_distance(
+            query_vec,
+            k=2,
+            filters=SearchFilters.model_validate(filter_payload),
+            iterative_scan="strict_order",
+        )
+        assert len(matched) == 2
+        assert all(m.document_id == target_doc_id for m in matched)
+        assert [m.metadata["chunk_id"] for m in matched] == ["BUD-FIN-2024::AUTH", "BUD-FIN-2024::LEDGER"]
+
+        # Verify SET LOCAL did not leak onto pooled connections after the filtered transaction committed.
         async with pool.connection() as conn:
-            await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_search__/%';")
-        await close_pool(pool)
+            guc_row = await (await conn.execute("SELECT current_setting('hnsw.iterative_scan', true);")).fetchone()
+            assert guc_row is not None
+            assert guc_row[0] in (None, "off")
+
+            # Force HNSW order-by-index scan on the small dev corpus to confirm index + iterative scan execution.
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off;")
+                await conn.execute("SET LOCAL enable_sort = off;")
+                await conn.execute("SET LOCAL hnsw.iterative_scan = 'strict_order';")
+                plan_rows = await (
+                    await conn.execute(
+                        "EXPLAIN ANALYZE "
+                        "SELECT c.id FROM public.chunks c INNER JOIN public.documents d ON d.id = c.document_id "
+                        "WHERE c.embedding IS NOT NULL AND d.metadata @> '{\"client_sector\": \"finance\"}'::jsonb "
+                        "ORDER BY (c.embedding::halfvec(1536)) <=> %s ASC LIMIT 2;",
+                        (HalfVector(query_vec),),
+                    )
+                ).fetchall()
+            assert "ix_chunks_embedding_hnsw_halfvec_cosine" in "\n".join(row[0] for row in plan_rows)
+
+        with TestClient(app, backend_options=backend_options) as client:
+            filtered_resp = client.post(
+                "/api/v1/search",
+                json={"query": "OAuth2 banking gateway", "k": 2, "filters": filter_payload},
+            )
+            assert filtered_resp.status_code == 200
+            assert len(filtered_resp.json()["results"]) == 2
+            assert all(item["document_id"] == target_doc_id for item in filtered_resp.json()["results"])
+
+            no_match_resp = client.post(
+                "/api/v1/search",
+                json={"query": "OAuth2 banking gateway", "k": 5, "filters": {"main_technology": "COBOL"}},
+            )
+            assert no_match_resp.status_code == 200
+            assert no_match_resp.json()["results"] == []
+
+            invalid_resp = client.post(
+                "/api/v1/search",
+                json={"query": "OAuth2", "filters": {"year_min": 2025, "year_max": 2023}},
+            )
+            assert invalid_resp.status_code == 422

@@ -179,6 +179,7 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("supported_attachment_extensions", [".pdf", ".docx", ".txt", ".md"]),
         ("enable_metadata_extraction", True),
         ("metadata_extractor_model", "reasoner-fast"),
+        ("hnsw_iterative_scan", "strict_order"),
     ],
     ids=[
         "enable_exact_cache",
@@ -199,6 +200,7 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         "supported_attachment_extensions",
         "enable_metadata_extraction",
         "metadata_extractor_model",
+        "hnsw_iterative_scan",
     ],
 )
 def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
@@ -246,6 +248,9 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         # Metadata extraction
         ("ENABLE_METADATA_EXTRACTION", "false", "enable_metadata_extraction", False),
         ("METADATA_EXTRACTOR_MODEL", "gpt-6-luna", "metadata_extractor_model", "gpt-6-luna"),
+        # Vector search iterative scan
+        ("HNSW_ITERATIVE_SCAN", "off", "hnsw_iterative_scan", "off"),
+        ("HNSW_ITERATIVE_SCAN", "relaxed_order", "hnsw_iterative_scan", "relaxed_order"),
     ],
     ids=[
         "enable_exact_cache_false",
@@ -270,6 +275,8 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         "supported_attachment_extensions",
         "enable_metadata_extraction_false",
         "metadata_extractor_model",
+        "hnsw_iterative_scan_off",
+        "hnsw_iterative_scan_relaxed_order",
     ],
 )
 def test_settings_environment_variable_overrides(

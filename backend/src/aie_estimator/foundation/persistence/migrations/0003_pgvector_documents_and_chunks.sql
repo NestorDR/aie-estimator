@@ -1,5 +1,5 @@
 -- 0003_pgvector_documents_and_chunks.sql
--- Session 8 Topic 1: Activate pgvector extension and create documents + chunks schema without vector indexes
+-- Activate pgvector extension and create documents + chunks schema without vector indexes
 
 CREATE EXTENSION IF NOT EXISTS vector;
 

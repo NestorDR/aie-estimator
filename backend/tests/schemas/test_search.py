@@ -12,6 +12,7 @@ import pytest
 from aie_estimator.schemas.search import (
     DEFAULT_SEARCH_K,
     MAX_SEARCH_K,
+    SearchFilters,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -88,3 +89,91 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
                 "unexpected": "nope",
             }
         )
+
+
+def test_search_filters_valid_stripping_and_active_field_names() -> None:
+    """
+    GIVEN a SearchRequest with all SearchFilters fields and surrounding whitespace
+    WHEN SearchRequest validates the payload
+    THEN strings are stripped, filters populate cleanly, and active_field_names returns sorted active fields.
+    """
+    req = SearchRequest.model_validate(
+        {
+            "query": "API authentication",
+            "filters": {
+                "document_type": "  historical_budget  ",
+                "chunk_type": " budget_component ",
+                "client_sector": "finance",
+                "main_technology": " Python ",
+                "year_min": 2022,
+                "year_max": 2025,
+            },
+        }
+    )
+    assert req.filters is not None
+    assert req.filters.document_type == "historical_budget"
+    assert req.filters.chunk_type == "budget_component"
+    assert req.filters.main_technology == "Python"
+    assert req.filters.active_field_names() == (
+        "chunk_type",
+        "client_sector",
+        "document_type",
+        "main_technology",
+        "year_max",
+        "year_min",
+    )
+
+
+def test_search_filters_empty_object_and_exact_year_bounds() -> None:
+    """
+    GIVEN a SearchRequest with filters={} or equal year_min/year_max bounds
+    WHEN validated by Pydantic
+    THEN empty filters yield no active fields and equal year bounds validate cleanly.
+    """
+    empty_req = SearchRequest.model_validate({"query": "OAuth2", "filters": {}})
+    assert empty_req.filters is not None
+    assert empty_req.filters.active_field_names() == ()
+
+    exact_year = SearchFilters.model_validate({"year_min": 2024, "year_max": 2024})
+    assert exact_year.active_field_names() == ("year_max", "year_min")
+
+
+@pytest.mark.parametrize(
+    ("filter_payload", "match_pattern"),
+    [
+        ({"unknown": "value"}, r"Extra inputs"),
+        ({"year": 2024}, r"Extra inputs"),
+        ({"client_sector": "gaming"}, r"Input should be"),
+        ({"document_type": "   "}, r"at least 1 character"),
+        ({"chunk_type": ""}, r"at least 1 character"),
+        ({"main_technology": ""}, r"at least 1 character"),
+        ({"year_min": 1999}, r"greater than or equal to 2000"),
+        ({"year_max": 2101}, r"less than or equal to 2100"),
+        ({"year_min": 2025, "year_max": 2024}, r"year_min must be less than or equal"),
+    ],
+    ids=[
+        "unknown-filter-field",
+        "removed-year-field",
+        "invalid-sector-literal",
+        "blank-document-type",
+        "empty-chunk-type",
+        "empty-main-technology",
+        "year-min-below-bound",
+        "year-max-above-bound",
+        "inverted-year-range",
+    ],
+)
+def test_search_filters_rejects_invalid_and_contradictory_inputs(
+    filter_payload: dict[str, Any],
+    match_pattern: str,
+) -> None:
+    """
+    GIVEN invalid or contradictory SearchFilters payloads
+    WHEN SearchFilters validates the payload
+    THEN ValidationError is raised with a matching constraint message.
+
+    :param filter_payload: Invalid filter dictionary.
+    :param match_pattern: Regex matching the expected validation failure.
+    """
+    with pytest.raises(ValidationError, match=match_pattern):
+        SearchFilters.model_validate(filter_payload)

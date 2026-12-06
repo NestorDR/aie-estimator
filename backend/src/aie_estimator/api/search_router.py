@@ -73,15 +73,36 @@ async def search_chunks(
     """
     # Missing db_pool raises ConnectionError during DI resolution; server.py maps it to HTTP 503 before this body runs.
     query_length = len(request.query)
+    # Treat empty `filters: {}` identically to `filters=None` so unfiltered searches skip iterative scan telemetry.
+    filter_fields = request.filters.active_field_names() if request.filters is not None else ()
+    filter_count = len(filter_fields)
+    has_filters = filter_count > 0
+    effective_iterative_scan = retriever.iterative_scan if has_filters else "off"
+
     with _TRACER.start_as_current_span("rag.search") as span:
         span.set_attribute("search.k", request.k)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
-        # Log query_length instead of raw query text to avoid leaking client/project PII into logs.
-        log.info("search_query_started", k=request.k, query_length=query_length)
+        span.set_attribute("search.has_filters", has_filters)
+        span.set_attribute("search.filter_count", filter_count)
+        span.set_attribute("search.filter_fields", filter_fields)
+        span.set_attribute("search.iterative_scan", effective_iterative_scan)
+        # Log query_length and structural filter fields instead of raw query text or filter values to keep logs PII-safe.
+        log.info(
+            "search_query_started",
+            k=request.k,
+            query_length=query_length,
+            has_filters=has_filters,
+            filter_count=filter_count,
+            filter_fields=filter_fields,
+        )
 
         try:
-            response = await retriever.search(query=request.query, k=request.k)
+            response = await retriever.search(
+                query=request.query,
+                k=request.k,
+                filters=request.filters,
+            )
         except RetrieverUnavailableError as e:
             # Expected unconfigured state (OPENAI_API_KEY unset): log reason without recording an error exception on the span.
             log.error("search_query_failed", reason="embedder_unavailable", k=request.k)
@@ -112,5 +133,7 @@ async def search_chunks(
             k=response.k,
             results_count=len(response.results),
             search_time_ms=response.search_time_ms,
+            has_filters=has_filters,
+            filter_count=filter_count,
         )
         return response
