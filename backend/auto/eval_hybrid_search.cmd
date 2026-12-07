@@ -1,7 +1,7 @@
 :: auto/eval_hybrid_search.cmd
 :: Purpose: Compare vector vs. hybrid search side-by-side against POST /api/v1/search
 :: Usage: auto\eval_hybrid_search [--k 5] [--base-url http://127.0.0.1:8000] [--output hybrid_eval.txt]
-::        auto\eval_hybrid_search.cmd --k 5
+::        auto\eval_hybrid_search.cmd --k 5 --output hybrid_eval_s08.txt
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit

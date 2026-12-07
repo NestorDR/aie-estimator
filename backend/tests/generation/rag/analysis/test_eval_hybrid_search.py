@@ -104,7 +104,7 @@ def test_eval_hybrid_search_compares_modes_computes_rank_deltas_and_writes_outpu
             search_time_ms=14,
         )
 
-    output_file = tmp_path / "reports" / "hybrid_eval.txt"
+    output_file = tmp_path / "reports" / "hybrid_eval_s08.txt"
     with _mock_client(handler) as client:
         exit_code = eval_hybrid_search.main(["--k", "3", "--output", str(output_file)], client=client)
 
