@@ -1,0 +1,26 @@
+Exploratory meeting — no clear title yet
+Client: Rubén Castaño (Manager, Casa Castaño — gourmet food shop)
+Consultant: Estimation team
+Date: Initial contact
+
+[00:00:08] Consultant: Hello, Rubén. Tell me, what’s on your mind?
+
+[00:00:15] Rubén: Well, we’ve been mulling this over for a while, and I’m not really sure where to start—that’s why we called you. We have a traditional brick-and-mortar shop—my father’s—that we’ve been running since ’92. We sell preserves, wines, olive oil, things like that. It’s clear that the world is moving in a different direction and we need to take the leap, but I should tell you right now: we have absolutely no idea about technology.
+
+[00:01:02] Consultant: No problem at all; that’s what we’re here for. What would you like to achieve?
+
+[00:01:09] Rubén: Well, ideally, we’d like to sell online—that’s for sure. You know, having people visit, browse the products, and make a purchase. But also... my niece—who knows a lot more about this than I do—tells me that the key these days is customer loyalty. A repeat customer is worth more than ten one-time visitors. I was thinking maybe some kind of points system or a club—something where people can accumulate points and then redeem them. That’s what I’d like. Though I don’t want to make things too complicated right from the start, either.
+
+[00:02:05] Consultant: Understood. And how do you envision managing it on a day-to-day basis?
+
+[00:02:12] Rubén: That’s the other thing. I need to be able to see what’s selling. A dashboard—something I can check in the morning with my coffee—to see the day’s orders, which items are moving the fastest, and the current stock levels. Right now, I keep track of all that in a notebook—I’m not kidding! My wife tells me I seem like I’m from the last century. I need something visual—with charts and graphs—to help me make decisions. That part—a control panel—makes perfect sense to me.
+
+[00:03:01] Rubén: Oh, and one more important thing: people need to be able to pay by card, of course. That’s essential—the payment process has to be easy and secure so that customers don’t drop off at the final step. I’ve heard that a lot of people fill their carts but then don’t complete the purchase; that just can’t happen.
+
+[00:03:40] Consultant: Absolutely. Do you have any projections for sales volume, target markets, or anything like that?
+
+[00:03:47] Rubén: Phew, I couldn’t really say. Spain for now, I suppose. Although a cousin of mine in France says that Spanish products practically sell themselves over there—so who knows, maybe later on? But don’t put too much stock in that. And, well, I was also thinking—I don’t know if this is asking too much—but it would be great to send an email whenever someone makes a purchase, just so they know their order is on its way. Little touches, you know? I want the customer to feel well taken care of, just like in a traditional, brick-and-mortar shop.
+
+[00:04:35] Rubén: Anyway, I don’t want to overwhelm you—I know this is a whole complex world. I just need you—the experts—to tell me what’s possible and roughly what it might cost. I have no idea about software budgets, honestly! Just give me a figure, and we’ll see.
+
+[00:05:02] Consultant: Don’t worry, Rubén. We’ve noted everything down and will get back to you with a proposal. Thanks.

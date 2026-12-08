@@ -1,0 +1,26 @@
+Scoping meeting — project scope not yet finalized
+Client: Nuria Belmonte (Operations Manager, Vida+ private clinic)
+Consultant: Estimation team
+Date: Second meeting; scope remains open
+
+[00:00:10] Consultant: Hello, Nuria. Last time, we agreed that you would define the scope. What are your thoughts now?
+
+[00:00:21] Nuria: Well, we discussed it as a committee, and... let’s just say there are a few different ideas. Let me run them by you. The initial concept was a platform for patients to book appointments online—that was the priority. A scheduling system where they can see a doctor’s availability, make a booking, and receive a reminder. That part was clear.
+
+[00:01:05] Consultant: Right—scheduling and appointments. What about integration with your clinical system?
+
+[00:01:12] Nuria: That’s the tricky part. Since we’re already building an appointment system, someone suggested we might as well integrate it with the electronic health records—using that standard, what is it... HL7? FHIR, that’s it. It sounds good, but it’s a bit daunting; that’s a whole different undertaking, and I’m not sure if it should be part of the first phase.
+
+[00:02:00] Nuria: And then there’s the matter of video consultations. The medical director is really pushing for telemedicine—video calls with patients, a virtual waiting room, taking notes during the consultation. I’ve suggested taking it one step at a time, but he wants everything right away. To be honest, I haven’t made up my mind yet.
+
+[00:02:55] Consultant: I see. So, to narrow things down: should we start with the appointment scheduling system and save FHIR and video consultations for a later stage? [00:03:08] Nuria: Well... actually, now that you mention it out loud, maybe just having an appointment scheduling system isn't enough. Because if a patient books an appointment but we can’t access their medical history, what good is it? Perhaps
+focusing on FHIR should be the first step. Or maybe not—it really depends on who you ask at the clinic.
+
+[00:04:00] Nuria: And then there’s video consultations... I don’t know, that might be what truly sets us apart from the competition—maybe we should start there. Although, I imagine it’s also the most expensive option. Ugh. What
+would you do?
+
+[00:04:30] Consultant: We could look at a few different scenarios. Is there a specific deadline or budget we need to work within?
+
+[00:04:38] Nuria: No fixed deadline. As for the budget... that depends on what gets approved. Tell you what: I’ll bring it back to the committee—honestly, I can’t say right now what’s in or out. I’ll let you know once we’ve decided. Sorry, I know this doesn’t make things easy for you.
+
+[00:05:05] Consultant: No problem, Nuria. We’ll wait to hear from you once you’ve finalized your priorities. Thanks.

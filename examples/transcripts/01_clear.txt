@@ -1,0 +1,24 @@
+Discovery Meeting — "Mobile Banking App" Project
+Client: Marta Ledesma (CTO, NeoPagos)
+Consultant: Estimation Team
+Date: Initial meeting
+
+[00:00:12] Consultant: Thanks for your time, Marta. Tell us what you have in mind and what your timeline is.
+
+[00:00:25] Marta: Sure, let’s get straight to the point—I have another meeting at 10:30. We’re a fintech company, NeoPagos. We want to build the backend for a mobile banking application. The focus for this first phase is authentication and regulatory compliance—that’s what’s currently holding us up with the regulator.
+
+[00:01:03] Consultant: Understood. When you say "authentication," what level are we talking about?
+
+[00:01:10] Marta: We need a proper implementation of OAuth 2.0—specifically the authorization code flow and refresh tokens, with sessions managed via JWT. We’re a multi-tenant platform, so token isolation per client is critical. We also need per-client rate limiting from day one. That’s non-negotiable.
+
+[00:01:48] Consultant: Got it. And what about the compliance side?
+
+[00:01:55] Marta: PSD2. Open banking. We need account information and payment initiation endpoints that are compliant with PSD2 and the Berlin Group standard. That includes SCA—Strong Customer Authentication—and a consent management module. We can’t launch without this.
+
+[00:02:40] Consultant: What technology stack are you currently using? We want to make sure we stay aligned with your existing setup.
+
+[00:02:47] Marta: The team uses Ruby on Rails, a PostgreSQL database, and Redis for caching and queues. We’d prefer to stick with that. Further down the line, we’ll need a transaction ledger with idempotent writes and daily reconciliation, but that’s for phase two. Now, let’s focus on authentication and PSD2.
+
+[00:03:30] Consultant: Understood. Financial sector, Rails on Postgres and Redis, OAuth 2.0 with JWT, and PSD2—specifically SCA and consent management—as the scope for phase one.
+
+[00:03:42] Marta: Exactly. If you can send me an estimate, broken down by phase and cost, within a week, we can get started by the end of the month. Feel free to reach out if you have any questions. I have to go—thanks!
