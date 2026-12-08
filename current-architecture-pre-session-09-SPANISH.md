@@ -424,7 +424,7 @@ Rubén Castaño (Casa Castaño, tienda de alimentación gourmet) solicita cinco 
 - **Causa probable:** `SemanticRetriever.search` no aplica un umbral máximo de distancia coseno ni límite de concentración por presupuesto o reordenación por relevancia, y `SearchFilters` permanece en `None` porque ningún componente extrae restricciones de sector o nivel de alcance desde la transcripción.
 - **Propuesta de solución:** Combinar los filtros de metadatos extraídos por el **Preprocesador de Transcripciones y Extracción de Filtros** con una etapa posterior de **Filtro y Selector de Resultados** que descarte coincidencias débiles, limite la dominancia de un único presupuesto y seleccione los mejores componentes entre sub-consultas.
 
-### Fallo 4 — Falta de enriquecimiento de contexto, contexto de presupuesto padre y detección de requisitos no suportados por el corpus
+### Fallo 4 — Falta de enriquecimiento de contexto, contexto de presupuesto padre y detección de requisitos no soportados por el corpus
 
 - **Problema observado:** El Paso 2 devuelve un array JSON plano de `5` chunks aislados de componentes sin totales ni geografía del presupuesto padre (`documents.metadata` almacena `total_estimated_hours` y `country`, ausentes en `SearchResult.metadata`), y no ofrece ninguna señal cuando un requisito del cliente carece de evidencia en todo el corpus (verificado: `0` de los `60` chunks en los `17` presupuestos cubren un módulo de puntos o club de fidelización).
 - **Causa probable:** El pipeline RAG carece de una etapa de preparación de contexto que consolide los chunks seleccionados, adjunte resúmenes del presupuesto padre y compare los requisitos extraídos frente a la evidencia recuperada para marcar huecos sin respaldo.
@@ -516,7 +516,7 @@ flowchart TB
     RET -- "E3. chunks\ncandidatos" --> SEL
     SEL -- "E4. chunks filtrados\ny diversos" --> ENR
     ENR -- "E5. metadatos del\npresupuesto padre" --> REPO_VEC
-    ENR -- "E6. evidencia enriquecida\n+ requisitos no suportados" --> GEN
+    ENR -- "E6. evidencia enriquecida\n+ requisitos no soportados" --> GEN
     GEN -- "HTTPS" --> LLM
     GEN -- "E7. estimación" --> R_EST
 
