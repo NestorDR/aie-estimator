@@ -426,12 +426,19 @@ class VectorStoreRepository:
             conn.transaction(),
             conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
         ):
+            # HNSW ef_search controls the candidate list size; 40 is the pgvector and application default.
+            # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
+            # Iterative scans can continue searching when filters leave too few results:
+            # - off: disables iterative scanning (pgvector default).
+            # - strict_order: returns candidates in distance order (application default).
+            # - relaxed_order: may return a closer candidate after a more distant one and can improve recall.
+
             # set_config expects text parameter values; convert ef_search explicitly so psycopg binds text.
             await cur.execute(
                 _SET_HNSW_SEARCH_GUCS_SQL,
                 {
                     "ef_search": str(ef_search),
-                    "iterative_scan": effective_iterative_scan,
+                    "iterative_scan": effective_iterative_scan,  # Set effective iterative scan mode
                 },
             )
             await cur.execute(search_sql, params)

@@ -26,6 +26,14 @@ from aie_estimator.utils.embeddings_utils import DEFAULT_EMBEDDING_DIMENSIONS, D
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 _TEST_PII_HASH_SALT: Final[str] = "test-pii-hash-salt"
+# HNSW ef_search controls the candidate list size; 40 is the pgvector and application default.
+# Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
+# Iterative scans can continue searching when filters leave too few results:
+# - off: disables iterative scanning (pgvector default).
+# - strict_order: returns candidates in distance order (application default).
+# - relaxed_order: may return a closer candidate after a more distant one and can improve recall.
+# In this application, iterative scanning is enabled only for filtered searches and affects
+# queries that use the HNSW index. Neither mode guarantees exact nearest neighbors.
 IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
 DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
 
