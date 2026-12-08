@@ -404,8 +404,129 @@ Rubén Castaño (Casa Castaño, tienda de alimentación gourmet) solicita cinco 
 
 ---
 
-## TODO 3. Diagnóstico: cinco fallos identificados
+## 3. Diagnóstico: cinco fallos identificados
+
+### Fallo 1 — Dilución en un único vector y compresión de distancias sobre transcripciones multi-intención
+
+- **Problema observado:** Embeber la transcripción completa `02_ambiguous.txt` de `822` tokens (`3,337` caracteres) en un único vector de `1536` dimensiones (`L2 norm = 0.999936`) comprime todas las distancias coseno del top-5 frente a chunks de componentes de `71`–`78` tokens en una banda estrecha de `0.0470` (`0.5281`–`0.5751`), devolviendo cero chunks para tres de las cinco necesidades explícitas de Rubén (panel visual de ventas/stock, puntos de fidelización y correos automáticos de pedido) aun cuando `BUD-2024-017::MVP-005` (*Order email*, `12h`), `BUD-2024-001::NOTIF-004` (*Push and email notifications*, `60h`), `BUD-2024-003::DASH-004` (*Merchant dashboard*, `60h`) y `BUD-2024-014::KPI-004` (*Operations KPI reporting*, `50h`) existen en el corpus; además, en `mode="hybrid"`, `plainto_tsquery` une con `AND` todas las palabras conversacionales y encuentra `0` chunks, degradando RRF al orden puramente vectorial (`delta = 0`, `578 ms` frente a `344 ms`).
+- **Causa probable:** `POST /api/v1/search` embebe y consulta léxicamente el texto conversacional literal mediante `OpenAIEmbedder.embed_one` y `plainto_tsquery('english', query)`, promediando marcas de tiempo, saludos y anécdotas familiares con cinco requisitos funcionales distintos en un solo punto del espacio vectorial.
+- **Propuesta de solución:** Introducir una etapa de **Preprocesador de Transcripciones y Extracción de Filtros** antes de la recuperación para eliminar ruido conversacional y descomponer la transcripción en sub-consultas focalizadas por capacidad.
+
+### Fallo 2 — Falta de trazabilidad de fuentes entre documentos, chunks y estimaciones
+
+- **Problema observado:** `POST /api/v1/search` devuelve únicamente claves numéricas internas (`document_id: 32` para `chunk_id: 48`–`51`; `document_id: 34` para `chunk_id: 58`) sin el campo padre `documents.source_path` ni metadatos de procedencia del documento, y ningún mecanismo posterior registra qué documentos y chunks concretos fueron seleccionados, descartados o realmente usados para justificar una estimación (obligando a cruzar manualmente `budgets_sample.json` en el Paso 3 para verificar el alcance y contexto sectorial).
+- **Causa probable:** `SearchResult` expone campos a nivel de chunk sin procedencia del documento padre, y el pipeline carece de un contrato estructurado de linaje y citas que conecte los `documents`/`chunks` recuperados a través de la preparación de contexto hasta la estimación generada.
+- **Propuesta de solución:** Propagar referencias explícitas de origen (`document_id`, `chunk_id`, `source_path`, `budget_id`, `component_id`) desde **Enriquecimiento de Contexto** hasta el **Generador de Estimaciones** para que cada salida registre de forma determinista qué documentos y chunks fundamentan cada partida estimada.
+
+### Fallo 3 — Top-K sin restricciones: sin corte por distancia, dominancia de un solo presupuesto y desajuste de alcance
+
+- **Problema observado:** El top-5 rellena incondicionalmente las `5` posiciones en la banda `0.5281`–`0.5751`, con `4` de los `5` chunks (`chunk_id=49, 48, 50, 51`) procedentes de un único presupuesto headless corporativo (`BUD-2024-005`, `460h` totales), arrastrando el chunk irrelevante `BUD-2024-005::RECO-003` (*Personalized recommendations* con ML y feature store, `110h`, `0.5537`) por afinidad de cabecera de proyecto y el débilmente relevante `BUD-2024-007::INV-003` (`120h`, `0.5751`), mientras excluye por completo el presupuesto más sencillo del corpus (`BUD-2024-017`, *QuickShop MVP*, `160h` totales).
+- **Causa probable:** `SemanticRetriever.search` no aplica un umbral máximo de distancia coseno ni límite de concentración por presupuesto o reordenación por relevancia, y `SearchFilters` permanece en `None` porque ningún componente extrae restricciones de sector o nivel de alcance desde la transcripción.
+- **Propuesta de solución:** Combinar los filtros de metadatos extraídos por el **Preprocesador de Transcripciones y Extracción de Filtros** con una etapa posterior de **Filtro y Selector de Resultados** que descarte coincidencias débiles, limite la dominancia de un único presupuesto y seleccione los mejores componentes entre sub-consultas.
+
+### Fallo 4 — Falta de enriquecimiento de contexto, contexto de presupuesto padre y detección de requisitos no suportados por el corpus
+
+- **Problema observado:** El Paso 2 devuelve un array JSON plano de `5` chunks aislados de componentes sin totales ni geografía del presupuesto padre (`documents.metadata` almacena `total_estimated_hours` y `country`, ausentes en `SearchResult.metadata`), y no ofrece ninguna señal cuando un requisito del cliente carece de evidencia en todo el corpus (verificado: `0` de los `60` chunks en los `17` presupuestos cubren un módulo de puntos o club de fidelización).
+- **Causa probable:** El pipeline RAG carece de una etapa de preparación de contexto que consolide los chunks seleccionados, adjunte resúmenes del presupuesto padre y compare los requisitos extraídos frente a la evidencia recuperada para marcar huecos sin respaldo.
+- **Propuesta de solución:** Añadir una etapa de **Enriquecimiento de Contexto** entre la selección y la generación para consolidar los chunks elegidos, adjuntar metadatos del presupuesto padre desde PostgreSQL y etiquetar explícitamente los requisitos sin respaldo en el corpus como lagunas de evidencia.
+
+### Fallo 5 — El pipeline termina en chunks crudos sin generación fundamentada de estimaciones
+
+- **Problema observado:** Como muestra la frontera **FIN** de la Sección 1 y la salida JSON cruda de la Sección 2, el flujo RAG se detiene inmediatamente después de `POST /api/v1/search`; ningún endpoint acepta una transcripción de reunión y devuelve una estimación de software estructurada y fundamentada en citas.
+- **Causa probable:** `api/search_router.py` expone únicamente recuperación de chunks de bajo nivel, dejando la Capa 3 sin un punto de entrada de estimación end-to-end ni una etapa de generación LLM fundamentada conectada a `foundation/llm/`.
+- **Propuesta de solución:** Añadir un **Endpoint de Estimación de Transcripciones** que orqueste el flujo RAG completo para clientes de Capa 2 y Capa 1, junto con un **Generador de Estimaciones** que sintetice una estimación fundamentada por componentes citando los presupuestos históricos recuperados y señalando explícitamente los requisitos sin cobertura.
+
+### Otros
+
+- **Telemetría de recuperación únicamente agregada:** `POST /api/v1/search` devuelve un solo entero `search_time_ms` (`344 ms` vectorial / `578 ms` híbrido), colapsando las latencias de embedding y base de datos y omitiendo el recuento de coincidencias léxicas FTS (el colapso de `0` coincidencias FTS solo fue observable recalculando `1/(60+rank)` a partir de las puntuaciones RRF).
 
 ---
 
-## TODO 4. Propuesta de evolución arquitectónica
+## 4. Propuesta de evolución arquitectónica
+
+> **Nota de alcance**: Al igual que en la Sección 1, este diagrama cubre exclusivamente el pipeline RAG; los componentes propios del flujo CAG estático (`backend/streamlit_app.py`, `api/estimations_router.py`, `api/sessions_router.py`, `generation/cag/`, `generation/conversation/`, `generation/agentic/` y las rutas CAG estáticas en `domain/`) permanecen fuera de alcance.
+
+```mermaid
+flowchart TB
+    subgraph L1["Capa 1 — Clientes"]
+        FE["frontend/ (Planificado — no implementado para RAG)"]
+        CLI["Clientes CLI y HTTP\n(query_examples.py, eval_hybrid_search.py,\ntrace_transcript.py, curl)"]
+    end
+
+    subgraph L2["Capa 2 — Backend de negocio"]
+        BIZ["Backend de negocio externo\n(Frontera no implementada — ausente en el monorepo)"]
+    end
+
+    subgraph L3["Capa 3 — Servicio IA (backend/src/aie_estimator/ — Alcance RAG)"]
+        subgraph API["Routers HTTP (server.py)"]
+            R_ING["api/ingestion_router.py\nPOST /api/v1/ingestion/runs\nGET /api/v1/ingestion/jobs/{job_id}"]
+            R_EMB["api/embeddings_router.py\nPOST /api/v1/embeddings/ingest"]
+            R_SRC["api/search_router.py\nPOST /api/v1/search (vector | hybrid)"]
+            R_EST["[NUEVO] Endpoint de Estimación\nde Transcripciones"]:::new
+        end
+
+        subgraph ING["Ingesta offline (ingestion/)"]
+            ORCH["orchestrator.py\n(catalog/, loaders/, parsers/,\ncleaning/, pii/, normalizers/)"]
+        end
+
+        subgraph RAG["Núcleo RAG (generation/rag/)"]
+            RAG_ING["ingestor.py\nRagIngestor.ingest"]
+            CHUNK["chunking/\nJSONStructuralChunker\n(+ estrategias offline)"]
+            EMB["embedding/embedder.py\nOpenAIEmbedder\n(embed_one / embed_many)"]
+            PRE["[NUEVO] Preprocesador de Transcripciones\ny Extracción de Filtros"]:::new
+            RET["retriever.py\nSemanticRetriever.search"]
+            SEL["[NUEVO] Filtro y Selector\nde Resultados"]:::new
+            ENR["[NUEVO] Enriquecimiento\nde Contexto"]:::new
+            GEN["[NUEVO] Generador\nde Estimaciones"]:::new
+        end
+
+        subgraph PERS["Persistencia (foundation/persistence/)"]
+            POOL["database.py + migrate.py\n(AsyncConnectionPool, 0001..0007)"]
+            REPOS_ING["repositories/\njobs.py, mappings.py, quarantine.py"]
+            REPO_VEC["repositories/vector_store.py\nVectorStoreRepository\n(distancia coseno + híbrido RRF)"]
+        end
+    end
+
+    OAI["OpenAI Embeddings API\n(text-embedding-3-small, 1536 dims)"]
+    LLM["API de proveedor LLM\n(vía foundation/llm/ existente)"]
+    PG[("PostgreSQL 17 + pgvector\npublic.documents, public.chunks\n(halfvec HNSW, metadata GIN,\nEnglish FTS GIN, pg_stat_statements)")]
+
+    FE -. "planificado" .-> BIZ
+    BIZ -. "planificado" .-> R_EST
+    CLI -- "JSON / HTTP" --> R_ING
+    CLI -- "HistoricalBudget JSON" --> R_EMB
+    CLI -- "Consulta directa" --> R_SRC
+    CLI -- "Transcripción en crudo" --> R_EST
+
+    R_ING --> ORCH
+    ORCH --> REPOS_ING
+    REPOS_ING --> POOL
+
+    R_EMB --> RAG_ING
+    RAG_ING -- "I1. fragmentar\npresupuesto" --> CHUNK
+    RAG_ING -- "I2. embed\nmany" --> EMB
+    RAG_ING -- "I3. persistir\ndoc & chunks" --> REPO_VEC
+
+    R_SRC --> RET
+    RET -- "R1. embed\none" --> EMB
+    RET -- "R2. consulta\ncoseno ó RRF" --> REPO_VEC
+
+    R_EST -- "E1. transcripción\nen crudo" --> PRE
+    PRE -- "E2. sub-consultas +\nSearchFilters" --> RET
+    RET -- "E3. chunks\ncandidatos" --> SEL
+    SEL -- "E4. chunks filtrados\ny diversos" --> ENR
+    ENR -- "E5. metadatos del\npresupuesto padre" --> REPO_VEC
+    ENR -- "E6. evidencia enriquecida\n+ requisitos no suportados" --> GEN
+    GEN -- "HTTPS" --> LLM
+    GEN -- "E7. estimación" --> R_EST
+
+    EMB -- "HTTPS" --> OAI
+    REPO_VEC --> POOL
+    POOL --> PG
+
+    classDef new fill:#e6fffa,stroke:#2c7a7b,stroke-width:2px,color:#234e52
+    style BIZ fill:#f7fafc,stroke:#a0aec0,stroke-dasharray: 5 5,color:#4a5568
+    style FE fill:#f7fafc,stroke:#a0aec0,stroke-dasharray: 5 5,color:#4a5568
+```
+
+El **Endpoint de Estimación de Transcripciones** recibe una transcripción en crudo y orquesta cuatro etapas hacia una estimación estructurada: el **Preprocesador de Transcripciones y Extracción de Filtros** quita ruido y envía sub-consultas más `SearchFilters` a `SemanticRetriever`; el **Filtro y Selector de Resultados** descarta candidatos débiles, limita dominancia por presupuesto y fusiona hits; el **Enriquecimiento de Contexto** añade totales padre, procedencia `document_id`/`chunk_id`/`source_path` y requisitos no soportados; y el **Generador de Estimaciones** llama a `foundation/llm/` para emitir una estimación trazable. El **Preprocesador de Transcripciones y Extracción de Filtros** es la pieza más crítica primero: embeber `822` tokens comprimió distancias a `0.5281`–`0.5751`, colapsó FTS a `0` hits (`delta = 0`) y omitió chunks de panel y `BUD-2024-017` irrecuperables después.
