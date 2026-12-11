@@ -32,6 +32,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"hnsw_ef_search": 0}, ValidationError, r"greater than or equal to 1"),
         ({"hnsw_ef_search": 1001}, ValidationError, r"less than or equal to 1000"),
         ({"hnsw_iterative_scan": "bogus"}, ValidationError, r"Input should be"),
+        ({"query_reformulator_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"query_reformulator_max_tokens": -5}, ValidationError, r"greater than or equal to 1"),
     ],
     ids=[
         "invalid_env_string",
@@ -45,6 +47,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "hnsw_ef_search_below_min",
         "hnsw_ef_search_above_max",
         "hnsw_iterative_scan_invalid",
+        "query_reformulator_max_tokens_zero",
+        "query_reformulator_max_tokens_negative",
     ],
 )
 def test_settings_initialization_validation_errors(
@@ -187,6 +191,8 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("metadata_extractor_model", "reasoner-fast"),
         ("hnsw_iterative_scan", "strict_order"),
         ("hnsw_ef_search", 40),
+        ("query_reformulator_model", "reasoner-fast"),
+        ("query_reformulator_max_tokens", 6000),
     ],
     ids=[
         "enable_exact_cache",
@@ -209,6 +215,8 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         "metadata_extractor_model",
         "hnsw_iterative_scan",
         "hnsw_ef_search",
+        "query_reformulator_model",
+        "query_reformulator_max_tokens",
     ],
 )
 def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
@@ -260,6 +268,9 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         ("HNSW_ITERATIVE_SCAN", "off", "hnsw_iterative_scan", "off"),
         ("HNSW_ITERATIVE_SCAN", "relaxed_order", "hnsw_iterative_scan", "relaxed_order"),
         ("HNSW_EF_SEARCH", "100", "hnsw_ef_search", 100),
+        # Query reformulation
+        ("QUERY_REFORMULATOR_MODEL", "reasoner-deep", "query_reformulator_model", "reasoner-deep"),
+        ("QUERY_REFORMULATOR_MAX_TOKENS", "2048", "query_reformulator_max_tokens", 2048),
     ],
     ids=[
         "enable_exact_cache_false",
@@ -287,6 +298,8 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         "hnsw_iterative_scan_off",
         "hnsw_iterative_scan_relaxed_order",
         "hnsw_ef_search",
+        "query_reformulator_model",
+        "query_reformulator_max_tokens",
     ],
 )
 def test_settings_environment_variable_overrides(

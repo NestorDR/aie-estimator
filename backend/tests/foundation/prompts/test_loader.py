@@ -9,6 +9,8 @@ from aie_estimator.foundation.prompts.loader import (
     _ENV,
     render_critic_prompt,
     render_metadata_extraction_prompt,
+    render_query_reformulation_fallback_prompt,
+    render_query_reformulation_prompt,
     render_tier_estimation_prompt,
     resolve_prompt_version,
 )
@@ -262,5 +264,36 @@ def test_render_conversation_summary_prompt_renders_prior_and_evicted() -> None:
         evicted=[Message(role="user", content="Initial scope.")],
     )
     assert "(no previous summary" in first_pass_user
+
+
+def test_render_query_reformulation_prompt_and_fallback() -> None:
+    """
+    GIVEN a raw client meeting transcript
+    WHEN render_query_reformulation_prompt and render_query_reformulation_fallback_prompt are invoked
+    THEN primary and fallback templates render under StrictUndefined with no-speculation rules and transcript content.
+    """
+    transcript = "We need a FastAPI billing portal for ecommerce in Spain with GDPR."
+    system_prompt, user_prompt = render_query_reformulation_prompt(transcript=transcript)
+    assert "EstimationQuery" in system_prompt
+    assert "Never invent" in system_prompt
+    assert "<client_transcript>" in user_prompt
+    assert transcript in user_prompt
+
+    fallback_system, fallback_user = render_query_reformulation_fallback_prompt(transcript=transcript)
+    assert "single concise" in fallback_system
+    assert "Never invent" in fallback_system
+    assert fallback_user == user_prompt
+
+
+def test_render_query_reformulation_user_template_strict_undefined() -> None:
+    """
+    GIVEN query_reformulation/v1/user.j2 rendered directly without required transcript context
+    WHEN StrictUndefined evaluates the template
+    THEN UndefinedError is raised immediately.
+    """
+    template = _ENV.get_template("query_reformulation/v1/user.j2")
+    with pytest.raises(UndefinedError, match=r"transcript"):
+        template.render()
+
 
 

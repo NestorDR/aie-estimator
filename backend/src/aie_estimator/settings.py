@@ -16,6 +16,7 @@ import structlog
 # --- App modules ---
 from aie_estimator.utils.constants import (
     DEFAULT_FAST_PROFILE,
+    DEFAULT_MAX_TOKENS,
     DEFAULT_SESSION_MAX_ANCHOR_PAIRS,
     DEFAULT_SESSION_MAX_TURNS,
     DEFAULT_SESSION_TTL_SECONDS,
@@ -92,6 +93,10 @@ class Settings(BaseSettings):
     
     # Transcript chunking settings (TopicSegmentationChunker)
     transcript_similarity_threshold: float = Field(default=0.55, ge=-1.0, le=1.0)
+
+    # Query reformulation settings (RAG pipeline)
+    query_reformulator_model: str = DEFAULT_FAST_PROFILE
+    query_reformulator_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
 
     # Cache settings
     redis_host: str = "localhost"

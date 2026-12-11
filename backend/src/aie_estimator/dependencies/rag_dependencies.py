@@ -28,6 +28,7 @@ from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticCh
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.ingestor import RagIngestor
+from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.settings import Settings
@@ -137,3 +138,22 @@ def get_semantic_retriever(
         iterative_scan=settings.hnsw_iterative_scan,
         ef_search=settings.hnsw_ef_search,
     )
+
+
+def get_query_reformulator(
+    settings: Settings = Depends(get_settings),
+) -> QueryReformulator | None:
+    """
+    Construct the ``QueryReformulator`` when at least one chat LLM provider key is configured.
+
+    :param settings: Application settings providing model, token budget, and provider API keys.
+
+    :return: Configured ``QueryReformulator``, or ``None`` when no chat LLM key is set.
+    """
+    if not _has_any_llm_api_key(settings):
+        return None
+    return QueryReformulator(
+        model=settings.query_reformulator_model,
+        max_tokens=settings.query_reformulator_max_tokens,
+    )
+

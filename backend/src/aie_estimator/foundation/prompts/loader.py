@@ -198,3 +198,34 @@ def render_conversation_summary_prompt(
     system = _ENV.get_template("conversation_summary/v1/system.j2").render(**context)
     user = _ENV.get_template("conversation_summary/v1/user.j2").render(**context)
     return system, user
+
+
+def render_query_reformulation_prompt(*, transcript: str) -> tuple[str, str]:
+    """
+    Render system and user prompts for structured ``EstimationQuery`` transcript reformulation.
+
+    :param transcript: Raw client meeting transcript to distill into a structured search brief.
+
+    :return: Tuple of ``(system_prompt, user_prompt)`` ready for structured LLM extraction.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for ``query_reformulation/v1`` do not exist.
+    :raises jinja2.exceptions.UndefinedError: If required context parameters are missing during rendering.
+    """
+    system = _ENV.get_template("query_reformulation/v1/system.j2").render()
+    user = _ENV.get_template("query_reformulation/v1/user.j2").render(transcript=transcript)
+    return system, user
+
+
+def render_query_reformulation_fallback_prompt(*, transcript: str) -> tuple[str, str]:
+    """
+    Render fallback system and user prompts for degraded single-sentence query rewriting.
+
+    :param transcript: Raw client meeting transcript to rewrite into a concise English query.
+
+    :return: Tuple of ``(fallback_system_prompt, user_prompt)`` ready for degraded LLM rewriting.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for ``query_reformulation/v1`` do not exist.
+    :raises jinja2.exceptions.UndefinedError: If required context parameters are missing during rendering.
+    """
+    system = _ENV.get_template("query_reformulation/v1/fallback_system.j2").render()
+    user = _ENV.get_template("query_reformulation/v1/user.j2").render(transcript=transcript)
+    return system, user
+

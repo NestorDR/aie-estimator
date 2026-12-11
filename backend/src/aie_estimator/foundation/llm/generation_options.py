@@ -6,11 +6,11 @@ from typing import Final, Literal
 
 # --- App modules ---
 from aie_estimator.model_catalog import ProviderMode, get_model_provider, resolve_engine_model
+from aie_estimator.utils.constants import DEFAULT_MAX_TOKENS
 
 
 ReasoningEffort = Literal["low", "medium", "high"]
 
-DEFAULT_MAX_TOKENS: Final[int] = 6000
 DEFAULT_MAX_RETRIES: Final[int] = 3
 
 

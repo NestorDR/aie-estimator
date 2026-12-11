@@ -23,6 +23,7 @@ SECONDS_PER_DAY: Final[int] = 86_400
 # Logical names to group model categories, decoupling the app from specific vendors
 DEFAULT_FAST_PROFILE: Final[str] = "reasoner-fast"
 DEFAULT_DEEP_PROFILE: Final[str] = "reasoner-deep"
+DEFAULT_MAX_TOKENS: Final[int] = 6000
 
 LOGICAL_PROFILE_NAMES: Final[set[str]] = {DEFAULT_FAST_PROFILE, DEFAULT_DEEP_PROFILE}
 
