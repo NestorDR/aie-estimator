@@ -27,7 +27,7 @@ from aie_estimator.utils.embeddings_utils import DEFAULT_EMBEDDING_DIMENSIONS, D
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 _TEST_PII_HASH_SALT: Final[str] = "test-pii-hash-salt"
-# HNSW ef_search controls the candidate list size; 40 is the pgvector and application default.
+# HNSW ef_search (``ef``: exploration factor) controls the candidate list size; 40 is the pgvector and application default.
 # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
 # Iterative scans can continue searching when filters leave too few results:
 # - off: disables iterative scanning (pgvector default).
@@ -37,6 +37,8 @@ _TEST_PII_HASH_SALT: Final[str] = "test-pii-hash-salt"
 # queries that use the HNSW index. Neither mode guarantees exact nearest neighbors.
 IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
 DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
+DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD: Final[float] = 0.6
+DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET: Final[int] = 2
 
 
 class Environment(str, Enum):
@@ -90,13 +92,17 @@ class Settings(BaseSettings):
     propositional_chunker_model: str = DEFAULT_FAST_PROFILE
     contextual_chunker_model: str = "claude-haiku-5-5"
     chunking_llm_max_concurrency: int = Field(default=5, gt=0)
-    
+
     # Transcript chunking settings (TopicSegmentationChunker)
     transcript_similarity_threshold: float = Field(default=0.55, ge=-1.0, le=1.0)
 
     # Query reformulation settings (RAG pipeline)
     query_reformulator_model: str = DEFAULT_FAST_PROFILE
     query_reformulator_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
+
+    # Retrieval discipline settings (RAG pipeline)
+    retrieval_distance_threshold: float = Field(default=DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD, ge=0.0, le=2.0)
+    retrieval_max_chunks_per_budget: int = Field(default=DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET, ge=1)
 
     # Cache settings
     redis_host: str = "localhost"
@@ -138,9 +144,7 @@ class Settings(BaseSettings):
     max_attachment_bytes: int = Field(default=5_242_880, gt=0)  # 5 MB
     max_attachment_chars: int = Field(default=60_000, gt=0)
     max_total_attachment_chars: int = Field(default=60_000, gt=0)
-    supported_attachment_extensions: list[str] = Field(
-        default_factory=lambda: [".pdf", ".docx", ".txt", ".md"],
-    )
+    supported_attachment_extensions: list[str] = Field(default_factory=lambda: [".pdf", ".docx", ".txt", ".md"])
 
     # Conversational session settings
     session_max_turns: int = Field(default=DEFAULT_SESSION_MAX_TURNS, gt=0)

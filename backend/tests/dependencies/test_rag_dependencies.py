@@ -81,14 +81,22 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
     """
     GIVEN a VectorStoreRepository, optional OpenAIEmbedder, and Settings
     WHEN get_semantic_retriever is invoked
-    THEN a configured SemanticRetriever instance is returned with hnsw_iterative_scan and hnsw_ef_search wired.
+    THEN a configured SemanticRetriever instance is returned with HNSW and retrieval discipline settings wired.
     """
     repository = MagicMock(spec=VectorStoreRepository)
     embedder = MagicMock(spec=OpenAIEmbedder)
-    settings = Settings(app_env=Environment.TEST, hnsw_iterative_scan="relaxed_order", hnsw_ef_search=80)
+    settings = Settings(
+        app_env=Environment.TEST,
+        hnsw_iterative_scan="relaxed_order",
+        hnsw_ef_search=80,
+        retrieval_distance_threshold=0.45,
+        retrieval_max_chunks_per_budget=3,
+    )
 
     retriever = get_semantic_retriever(repository=repository, embedder=embedder, settings=settings)
 
     assert isinstance(retriever, SemanticRetriever)
     assert retriever.iterative_scan == "relaxed_order"
     assert retriever.ef_search == 80
+    assert retriever.distance_threshold == 0.45
+    assert retriever.max_chunks_per_budget == 3

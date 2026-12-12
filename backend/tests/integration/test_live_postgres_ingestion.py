@@ -358,8 +358,11 @@ async def test_live_postgres_vector_store_repository(
         matches = await repo.search_by_cosine_distance(near_vec, k=5)
         doc_matches = [m for m in matches if m.document_id == document_id]
         assert [m.chunk_type for m in doc_matches] == ["budget_component", "budget_segment"]
+        assert doc_matches[0].distance is not None and doc_matches[1].distance is not None
         assert doc_matches[0].distance < doc_matches[1].distance
         assert doc_matches[0].metadata["chunk_id"] == "BUD-LIVE-1::AUTH-1"
+        assert doc_matches[0].source_path == source_path
+        assert doc_matches[0].document_metadata["budget_id"] == "BUD-LIVE-1"
     finally:
         async with pool.connection() as conn:
             await conn.execute("DELETE FROM public.documents WHERE source_path LIKE '__live_test_vector_store__/%';")
@@ -454,7 +457,10 @@ async def test_live_postgres_search_endpoint(
                 ],
             )
 
-            search_resp = client.post("/api/v1/search", json={"query": "OAuth2 API", "k": 5})
+            search_resp = client.post(
+                "/api/v1/search",
+                json={"query": "OAuth2 API", "k": 5, "distance_threshold": 2.0},
+            )
             assert search_resp.status_code == 200
             results = search_resp.json()["results"]
             distances = [item["distance"] for item in results]
@@ -577,10 +583,10 @@ async def test_live_postgres_filtered_search_and_hnsw_iterative_scan(
         )
 
         # Verify selective filter + iterative_scan='strict_order' returns full k=2 matches without truncation.
-        filter_payload: dict[str, str | int] = {
+        filter_payload: dict[str, Any] = {
             "document_type": "historical_budget",
-            "chunk_type": "budget_component",
-            "client_sector": "finance",
+            "chunk_types": ["budget_component"],
+            "client_sectors": ["finance"],
             "main_technology": "Python",
             "year_min": 2023,
             "year_max": 2025,
@@ -731,7 +737,7 @@ async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
         assert "ix_chunks_embedding_hnsw_halfvec_cosine" in plan_text
         assert "ix_chunks_content_fts_gin" in plan_text
 
-        healthcare_filter = SearchFilters(client_sector="healthcare", main_technology="FHIR-TEST-STACK")
+        healthcare_filter = SearchFilters(client_sectors=["healthcare"], main_technology="FHIR-TEST-STACK")
         vector_only = await repo.search_by_cosine_distance(
             query_vec,
             k=3,
@@ -779,7 +785,7 @@ async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
                     "query": "HL7 FHIR R4",
                     "k": 3,
                     "mode": "hybrid",
-                    "filters": {"client_sector": "healthcare", "main_technology": "FHIR-TEST-STACK"},
+                    "filters": {"client_sectors": ["healthcare"], "main_technology": "FHIR-TEST-STACK"},
                 },
             )
             assert api_resp.status_code == 200
@@ -870,3 +876,171 @@ async def test_live_postgres_ef_search_isolation_and_monitoring_views(
                 )
             ).fetchone()
             assert idx_row is not None and idx_row[0] > 0
+
+
+@pytest.mark.anyio
+async def test_live_postgres_retrieval_discipline(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a migrated pgvector/pgvector:pg17 instance with multi-budget seeded documents
+    WHEN POST /api/v1/search exercises distance thresholds, hybrid lexical-only recall,
+         expanded filters, parent provenance projection, and soft-cap round-robin diversity
+    THEN SQL threshold pushdown, low_confidence soft-fail, lexical-only hits, expanded filters,
+         provenance fields, and diversity selection all hold.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+
+    def _vec(angle_sin: float) -> list[float]:
+        angle_cos = (1.0 - angle_sin * angle_sin) ** 0.5
+        return [angle_cos, angle_sin, *([0.0] * (EMBEDDING_DIMENSIONS - 2))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_discipline__/",
+    ) as (_pool, repo, app, backend_options):
+        doc_a_id = await repo.persist_document_with_chunks(
+            source_path="__live_test_discipline__/budget_a.json",
+            document_type="historical_budget",
+            doc_metadata={
+                "budget_id": "DISC-A",
+                "client_sector": "finance",
+                "country": "ES-DISC",
+                "main_technology": "Python",
+                "total_estimated_hours": 400,
+                "year": 2024,
+            },
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content=f"Finance component {idx}",
+                    embedding=_vec(0.2 + 0.05 * idx),
+                    metadata={"chunk_id": f"DISC-A::C{idx}", "complexity": "high" if idx < 2 else "medium"},
+                )
+                for idx in range(4)
+            ],
+        )
+        doc_b_id = await repo.persist_document_with_chunks(
+            source_path="__live_test_discipline__/budget_b.json",
+            document_type="historical_budget",
+            doc_metadata={
+                "budget_id": "DISC-B",
+                "client_sector": "healthcare",
+                "country": "ES-DISC",
+                "main_technology": "Python",
+                "total_estimated_hours": 250,
+                "year": 2024,
+            },
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content=f"Healthcare component {idx}",
+                    embedding=_vec(0.45 + 0.05 * idx),
+                    metadata={"chunk_id": f"DISC-B::C{idx}", "complexity": "high"},
+                )
+                for idx in range(2)
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_discipline__/budget_c.json",
+            document_type="historical_budget",
+            doc_metadata={
+                "budget_id": "DISC-C",
+                "client_sector": "industrial",
+                "country": "DE-DISC",
+                "main_technology": "Go",
+                "total_estimated_hours": 600,
+                "year": 2023,
+            },
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="Industrial telemetry pipeline with ZEBRAKEYWORD99 sensor bridge",
+                    embedding=[0.0, 1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"chunk_id": "DISC-C::C0", "complexity": "low"},
+                )
+            ],
+        )
+
+        with TestClient(app, backend_options=backend_options) as client:
+            # 1. A strict distance limit filters out all matches and returns low_confidence=True.
+            soft_fail_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "finance portal",
+                    "k": 4,
+                    "distance_threshold": 0.005,
+                    "filters": {"country": "ES-DISC"},
+                },
+            )
+            assert soft_fail_resp.status_code == 200
+            sf_body = soft_fail_resp.json()
+            assert sf_body["results"] == []
+            assert sf_body["low_confidence"] is True
+
+            # 2. In hybrid mode, a keyword-only match still returns with distance=None even when vector matches are filtered out.
+            hybrid_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "ZEBRAKEYWORD99",
+                    "k": 3,
+                    "mode": "hybrid",
+                    "distance_threshold": 0.01,
+                    "filters": {"country": "DE-DISC"},
+                },
+            )
+            assert hybrid_resp.status_code == 200
+            hyb_body = hybrid_resp.json()
+            assert hyb_body["low_confidence"] is False
+            assert len(hyb_body["results"]) == 1
+            assert hyb_body["results"][0]["distance"] is None
+            assert hyb_body["results"][0]["score"] is not None
+            assert hyb_body["results"][0]["source_path"] == "__live_test_discipline__/budget_c.json"
+            assert hyb_body["results"][0]["document_metadata"]["total_estimated_hours"] == 600
+
+            # 3. Multiple filters, parent document metadata, and per-budget limit work together.
+            diverse_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "enterprise platform",
+                    "k": 4,
+                    "max_chunks_per_budget": 2,
+                    "filters": {
+                        "client_sectors": ["finance", "healthcare"],
+                        "chunk_types": ["budget_component"],
+                        "complexity": "high",
+                        "country": "ES-DISC",
+                    },
+                },
+            )
+            assert diverse_resp.status_code == 200
+            div_body = diverse_resp.json()
+            assert div_body["low_confidence"] is False
+            assert len(div_body["results"]) == 4
+            doc_ids = [item["document_id"] for item in div_body["results"]]
+            assert doc_ids.count(doc_a_id) == 2
+            assert doc_ids.count(doc_b_id) == 2
+            assert all(item["source_path"].startswith("__live_test_discipline__/") for item in div_body["results"])
+            assert all("total_estimated_hours" in item["document_metadata"] for item in div_body["results"])
+
+            # 4. When only one budget matches, leftover chunks from that budget still fill all 4 requested slots.
+            backfill_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "finance portal",
+                    "k": 4,
+                    "max_chunks_per_budget": 2,
+                    "filters": {"client_sectors": ["finance"], "country": "ES-DISC"},
+                },
+            )
+            assert backfill_resp.status_code == 200
+            bf_body = backfill_resp.json()
+            assert len(bf_body["results"]) == 4
+            assert all(item["document_id"] == doc_a_id for item in bf_body["results"])

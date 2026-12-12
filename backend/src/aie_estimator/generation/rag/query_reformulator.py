@@ -113,13 +113,13 @@ def build_search_filters(structured_query: EstimationQuery) -> SearchFilters | N
     """
     Project corpus-aligned metadata from ``EstimationQuery`` into conservative ``SearchFilters``.
 
-    Only ``sector`` matching the closed ``Sector`` vocabulary is projected into ``client_sector``;
+    Only ``sector`` matching the closed ``Sector`` vocabulary is projected into ``client_sectors``;
     free-text technologies, countries, and regulations stay in search text to avoid zero-hit
     exact-match collapses.
 
     :param structured_query: Validated ``EstimationQuery`` brief.
 
-    :return: ``SearchFilters(client_sector=...)`` when ``sector`` matches the corpus vocabulary, else ``None``.
+    :return: ``SearchFilters(client_sectors=[...])`` when ``sector`` matches the corpus vocabulary, else ``None``.
     """
     if structured_query.sector is None:
         return None
@@ -127,7 +127,7 @@ def build_search_filters(structured_query: EstimationQuery) -> SearchFilters | N
     normalized_sector = structured_query.sector.lower()
     if normalized_sector not in _CORPUS_SECTORS:
         return None
-    return SearchFilters(client_sector=cast(Sector, normalized_sector))
+    return SearchFilters(client_sectors=[cast(Sector, normalized_sector)])
 
 
 class QueryReformulator:

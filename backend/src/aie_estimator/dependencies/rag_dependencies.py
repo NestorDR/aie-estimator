@@ -128,7 +128,7 @@ def get_semantic_retriever(
 
     :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
     :param embedder: Optional ``OpenAIEmbedder`` (``None`` when ``OPENAI_API_KEY`` is unset).
-    :param settings: Application settings providing ``hnsw_iterative_scan`` and ``hnsw_ef_search``.
+    :param settings: Application settings providing HNSW and retrieval discipline defaults.
 
     :return: Configured ``SemanticRetriever`` instance.
     """
@@ -137,6 +137,8 @@ def get_semantic_retriever(
         embedder=embedder,
         iterative_scan=settings.hnsw_iterative_scan,
         ef_search=settings.hnsw_ef_search,
+        distance_threshold=settings.retrieval_distance_threshold,
+        max_chunks_per_budget=settings.retrieval_max_chunks_per_budget,
     )
 
 

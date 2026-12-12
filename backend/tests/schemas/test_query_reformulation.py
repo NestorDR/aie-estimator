@@ -112,12 +112,12 @@ def test_reformulation_result_valid_defaults_and_fields() -> None:
         query=query,
         search_text="E-commerce checkout API ecommerce",
         sub_queries=["E-commerce checkout API ecommerce"],
-        filters=SearchFilters(client_sector="ecommerce"),
+        filters=SearchFilters(client_sectors=["ecommerce"]),
         model="gpt-5-mini",
         cost_usd=0.0004,
     )
     assert result.used_fallback is False
-    assert result.filters == SearchFilters(client_sector="ecommerce")
+    assert result.filters == SearchFilters(client_sectors=["ecommerce"])
     assert result.cost_usd == pytest.approx(0.0004)
 
 

@@ -34,6 +34,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"hnsw_iterative_scan": "bogus"}, ValidationError, r"Input should be"),
         ({"query_reformulator_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
         ({"query_reformulator_max_tokens": -5}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_distance_threshold": -0.01}, ValidationError, r"greater than or equal to 0"),
+        ({"retrieval_distance_threshold": 2.01}, ValidationError, r"less than or equal to 2"),
+        ({"retrieval_max_chunks_per_budget": 0}, ValidationError, r"greater than or equal to 1"),
     ],
     ids=[
         "invalid_env_string",
@@ -49,6 +52,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "hnsw_iterative_scan_invalid",
         "query_reformulator_max_tokens_zero",
         "query_reformulator_max_tokens_negative",
+        "retrieval_distance_threshold_below_min",
+        "retrieval_distance_threshold_above_max",
+        "retrieval_max_chunks_per_budget_non_positive",
     ],
 )
 def test_settings_initialization_validation_errors(
@@ -563,3 +569,33 @@ def test_settings_pii_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) ->
 
     with pytest.raises(ValidationError, match=r"less than or equal to 1"):
         Settings(app_env=Environment.TEST, pii_confidence_threshold=1.5)
+
+
+def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    GIVEN default settings and RETRIEVAL_DISTANCE_THRESHOLD / RETRIEVAL_MAX_CHUNKS_PER_BUDGET env vars
+    WHEN Settings is instantiated
+    THEN defaults are 0.6 and 2, env vars override both fields, and direct keyword arguments work.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.delenv("RETRIEVAL_DISTANCE_THRESHOLD", raising=False)
+    monkeypatch.delenv("RETRIEVAL_MAX_CHUNKS_PER_BUDGET", raising=False)
+
+    default_settings = Settings(app_env=Environment.TEST)
+    assert default_settings.retrieval_distance_threshold == pytest.approx(0.6)
+    assert default_settings.retrieval_max_chunks_per_budget == 2
+
+    monkeypatch.setenv("RETRIEVAL_DISTANCE_THRESHOLD", "0.45")
+    monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_BUDGET", "3")
+    env_settings = Settings(app_env=Environment.TEST)
+    assert env_settings.retrieval_distance_threshold == pytest.approx(0.45)
+    assert env_settings.retrieval_max_chunks_per_budget == 3
+
+    kwarg_settings = Settings(
+        app_env=Environment.TEST,
+        retrieval_distance_threshold=0.75,
+        retrieval_max_chunks_per_budget=4,
+    )
+    assert kwarg_settings.retrieval_distance_threshold == pytest.approx(0.75)
+    assert kwarg_settings.retrieval_max_chunks_per_budget == 4

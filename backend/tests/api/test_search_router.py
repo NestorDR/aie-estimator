@@ -42,6 +42,7 @@ def _make_search_doubles(
     search_error: Exception | None = None,
 ) -> tuple[MagicMock, MagicMock]:
     """Build mocked embedder and vector repository collaborators for router tests."""
+    resolved_matches = [] if matches is None else matches
     embedder = MagicMock()
     embedder.embed_one = AsyncMock(
         return_value=[0.1] * EMBEDDING_DIMENSIONS,
@@ -49,11 +50,11 @@ def _make_search_doubles(
     )
     repository = MagicMock(spec=VectorStoreRepository)
     repository.search_by_cosine_distance = AsyncMock(
-        return_value=[] if matches is None else matches,
+        return_value=resolved_matches,
         side_effect=search_error,
     )
     repository.search_hybrid = AsyncMock(
-        return_value=[] if matches is None else matches,
+        return_value=resolved_matches,
         side_effect=search_error,
     )
     return embedder, repository
@@ -102,6 +103,8 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
             ChunkMatch(
                 id=42,
                 document_id=7,
+                source_path="budgets/bud-1.json",
+                document_metadata={"budget_id": "BUD-1", "country": "ES", "total_estimated_hours": 320},
                 chunk_type="budget_component",
                 content="Secret chunk body text",
                 metadata={"chunk_id": "BUD-1::AUTH"},
@@ -110,12 +113,14 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
             ChunkMatch(
                 id=99,
                 document_id=8,
+                source_path="budgets/bud-2.json",
+                document_metadata={"budget_id": "BUD-2"},
                 chunk_type="budget_segment",
                 content="Another chunk body",
                 metadata={},
                 distance=0.34,
             ),
-        ]
+        ],
     )
 
     for client in _build_client(embedder=embedder, repository=repository):
@@ -128,9 +133,14 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
     assert body["k"] == 2
     assert body["mode"] == "vector"
     assert isinstance(body["search_time_ms"], int)
+    assert isinstance(body["embedding_time_ms"], int)
+    assert isinstance(body["db_time_ms"], int)
+    assert body["low_confidence"] is False
     assert [item["chunk_id"] for item in body["results"]] == [42, 99]
     assert body["results"][0]["distance"] == pytest.approx(0.12)
     assert body["results"][0]["score"] is None
+    assert body["results"][0]["source_path"] == "budgets/bud-1.json"
+    assert body["results"][0]["document_metadata"]["budget_id"] == "BUD-1"
 
     events = [entry["event"] for entry in logs]
     assert "search_query_started" in events
@@ -155,15 +165,16 @@ def test_search_empty_corpus_returns_200_with_empty_results() -> None:
     body = response.json()
     assert body["k"] == 5
     assert body["results"] == []
+    assert body["low_confidence"] is True
 
 
 @pytest.mark.parametrize(
     ("request_filters", "expected_has_filters", "expected_filter_fields", "expected_iterative_scan"),
     [
         (
-            {"client_sector": "finance", "main_technology": "Python", "year_min": 2022},
+            {"client_sectors": ["finance"], "main_technology": "Python", "year_min": 2022},
             True,
-            ("client_sector", "main_technology", "year_min"),
+            ("client_sectors", "main_technology", "year_min"),
             "relaxed_order",
         ),
         ({}, False, (), "off"),
@@ -201,14 +212,21 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
             with capture_logs() as logs:
                 response = client.post(
                     _URL,
-                    json={"query": "OAuth2 fintech portal", "k": 4, "filters": request_filters},
+                    json={
+                        "query": "OAuth2 fintech portal",
+                        "k": 4,
+                        "distance_threshold": 0.45,
+                        "max_chunks_per_budget": 1,
+                        "filters": request_filters,
+                    },
                 )
 
     assert response.status_code == 200
     repository.search_by_cosine_distance.assert_awaited_once_with(
         [0.1] * EMBEDDING_DIMENSIONS,
-        k=4,
+        k=20,
         filters=SearchFilters.model_validate(request_filters),
+        distance_threshold=0.45,
         iterative_scan="relaxed_order",
         ef_search=100,
     )
@@ -220,6 +238,9 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
     assert span_attrs["search.filter_count"] == len(expected_filter_fields)
     assert span_attrs["search.filter_fields"] == expected_filter_fields
     assert span_attrs["search.iterative_scan"] == expected_iterative_scan
+    assert span_attrs["search.low_confidence"] is True
+    assert isinstance(span_attrs["search.embedding_time_ms"], int)
+    assert isinstance(span_attrs["search.db_time_ms"], int)
     assert "finance" not in str(span_attrs)
     assert "Python" not in str(span_attrs)
 
@@ -231,6 +252,9 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
 
     completed_log = next(entry for entry in logs if entry["event"] == "search_query_completed")
     assert completed_log["mode"] == "vector"
+    assert completed_log["low_confidence"] is True
+    assert isinstance(completed_log["embedding_time_ms"], int)
+    assert isinstance(completed_log["db_time_ms"], int)
     assert completed_log["has_filters"] is expected_has_filters
     assert completed_log["filter_count"] == len(expected_filter_fields)
 
@@ -247,9 +271,15 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "k": 0},
         {"query": "valid", "k": 51},
         {"query": "valid", "mode": "keyword"},
+        {"query": "valid", "distance_threshold": -0.1},
+        {"query": "valid", "distance_threshold": 2.5},
+        {"query": "valid", "max_chunks_per_budget": 0},
+        {"query": "valid", "max_chunks_per_budget": 51},
         {"query": "valid", "unexpected": 1},
         {"query": "valid", "filters": {"unknown_filter": "x"}},
-        {"query": "valid", "filters": {"client_sector": "gaming"}},
+        {"query": "valid", "filters": {"client_sector": "finance"}},
+        {"query": "valid", "filters": {"chunk_type": "budget_component"}},
+        {"query": "valid", "filters": {"client_sectors": ["gaming"]}},
         {"query": "valid", "filters": {"main_technology": "   "}},
         {"query": "valid", "filters": {"year_min": 2025, "year_max": 2024}},
     ],
@@ -259,8 +289,14 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "k-zero",
         "k-above-max",
         "unsupported-mode",
+        "distance-threshold-negative",
+        "distance-threshold-above-max",
+        "max-chunks-per-budget-zero",
+        "max-chunks-per-budget-above-max",
         "extra-field",
         "extra-filter-field",
+        "removed-singular-client-sector",
+        "removed-singular-chunk-type",
         "invalid-filter-literal",
         "blank-filter-string",
         "inverted-year-range",
@@ -296,13 +332,15 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
             ChunkMatch(
                 id=77,
                 document_id=5,
+                source_path="budgets/hc-1.json",
+                document_metadata={"budget_id": "HC-1"},
                 chunk_type="budget_component",
                 content="HL7 FHIR R4 patient mapping",
                 metadata={"chunk_id": "HC-1::FHIR"},
                 distance=None,
                 score=1.0 / 61.0,
             ),
-        ]
+        ],
     )
 
     mock_tracer, mock_span = _make_mock_tracer()
@@ -315,15 +353,18 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "hybrid"
+    assert body["low_confidence"] is False
     assert body["results"][0]["chunk_id"] == 77
     assert body["results"][0]["distance"] is None
     assert body["results"][0]["score"] == pytest.approx(1.0 / 61.0)
+    assert body["results"][0]["source_path"] == "budgets/hc-1.json"
     repository.search_by_cosine_distance.assert_not_called()
     repository.search_hybrid.assert_awaited_once_with(
         "HL7 FHIR R4",
         [0.1] * EMBEDDING_DIMENSIONS,
-        k=3,
+        k=20,
         filters=None,
+        distance_threshold=0.6,
         iterative_scan="strict_order",
         ef_search=40,
     )
@@ -331,8 +372,11 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
     span_attrs = _span_attrs(mock_span)
     assert span_attrs["search.mode"] == "hybrid"
     assert span_attrs["search.ef_search"] == 40
+    assert span_attrs["search.low_confidence"] is False
     assert next(e for e in logs if e["event"] == "search_query_started")["mode"] == "hybrid"
-    assert next(e for e in logs if e["event"] == "search_query_completed")["mode"] == "hybrid"
+    completed_log = next(e for e in logs if e["event"] == "search_query_completed")
+    assert completed_log["mode"] == "hybrid"
+    assert completed_log["low_confidence"] is False
     assert "HL7 FHIR R4" not in str(logs)
 
 

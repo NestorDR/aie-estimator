@@ -14,7 +14,7 @@ from typing import Any, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # --- App modules ---
-from aie_estimator.schemas.embeddings import Sector
+from aie_estimator.schemas.embeddings import Complexity, Sector
 
 DEFAULT_SEARCH_K: Final[int] = 5
 MAX_SEARCH_K: Final[int] = 50
@@ -22,7 +22,11 @@ SearchMode = Literal["vector", "hybrid"]
 
 
 class SearchFilters(BaseModel):
-    """Optional structured metadata filters constraining semantic search candidates."""
+    """
+    Optional structured metadata filters constraining semantic search candidates.
+
+    Omit any field or pass null to match all values.
+    """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -31,14 +35,24 @@ class SearchFilters(BaseModel):
         min_length=1,
         description="Filter by document type (for example, 'historical_budget').",
     )
-    chunk_type: str | None = Field(
+    chunk_types: list[str] | None = Field(
         default=None,
         min_length=1,
-        description="Filter by chunk category (for example, 'budget_component').",
+        description="Filter by one or more chunk categories (for example, ['budget_component']). Omit or pass null to match any chunk category.",
     )
-    client_sector: Sector | None = Field(
+    client_sectors: list[Sector] | None = Field(
         default=None,
-        description="Filter by client industry sector.",
+        min_length=1,
+        description="Filter by one or more client industry sectors. Omit or pass null to match any sector.",
+    )
+    complexity: Complexity | None = Field(
+        default=None,
+        description="Filter by component complexity level.",
+    )
+    country: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter by client country code (for example, 'ES').",
     )
     main_technology: str | None = Field(
         default=None,
@@ -59,15 +73,17 @@ class SearchFilters(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _validate_ranges(self) -> Self:
+    def _validate_constraints(self) -> Self:
         """
-        Enforce lower<=upper invariants across range filter fields.
+        Enforce cross-field range and list element invariants.
 
         :return: Validated ``SearchFilters`` instance.
-        :raises ValueError: When ``year_min`` exceeds ``year_max``.
+        :raises ValueError: When ``year_min > year_max`` or ``chunk_types`` contains a blank string.
         """
         if self.year_min is not None and self.year_max is not None and self.year_min > self.year_max:
             raise ValueError("year_min must be less than or equal to year_max.")
+        if self.chunk_types is not None and any(not item.strip() for item in self.chunk_types):
+            raise ValueError("chunk_types entries cannot be empty.")
         return self
 
     def active_field_names(self) -> tuple[str, ...]:
@@ -96,6 +112,18 @@ class SearchRequest(BaseModel):
     mode: SearchMode = Field(
         default="vector",
         description="Retrieval strategy: 'vector' for dense semantic similarity or 'hybrid' for semantic plus full-text rank fusion.",
+    )
+    distance_threshold: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description="Optional maximum cosine distance cutoff (0.0-2.0) overriding the default threshold.",
+    )
+    max_chunks_per_budget: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_SEARCH_K,
+        description="Optional maximum chunks per parent budget during initial diversity selection (1-50).",
     )
     filters: SearchFilters | None = Field(
         default=None,
@@ -127,6 +155,14 @@ class SearchResult(BaseModel):
         description="Reciprocal Rank Fusion (RRF) score in hybrid mode (higher is more relevant), or null in vector mode.",
     )
     metadata: dict[str, Any] = Field(default_factory=dict, description="Structured metadata attached to the chunk.")
+    source_path: str | None = Field(
+        default=None,
+        description="Canonical provenance identifier of the parent source document.",
+    )
+    document_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Document-level attributes associated with the parent source.",
+    )
 
 
 class SearchResponse(BaseModel):
@@ -138,6 +174,12 @@ class SearchResponse(BaseModel):
     k: int = Field(ge=1, le=MAX_SEARCH_K, description="Requested maximum result count.")
     mode: SearchMode = Field(default="vector", description="Retrieval strategy executed for this response.")
     search_time_ms: int = Field(ge=0, description="End-to-end search latency in milliseconds.")
+    embedding_time_ms: int = Field(default=0, ge=0, description="Time spent generating query embeddings in milliseconds.")
+    db_time_ms: int = Field(default=0, ge=0, description="Time spent executing retrieval queries in milliseconds.")
+    low_confidence: bool = Field(
+        default=False,
+        description="True when no chunks qualified under the active threshold and filters.",
+    )
     results: list[SearchResult] = Field(
         default_factory=list,
         description="Ranked chunk matches ordered by ascending cosine distance in vector mode or descending RRF score in hybrid mode.",

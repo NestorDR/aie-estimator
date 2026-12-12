@@ -243,6 +243,8 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
         ChunkMatch(
             id=1,
             document_id=7,
+            source_path="budgets/bud-1.json",
+            document_metadata={"budget_id": "BUD-1", "country": "ES"},
             chunk_type="budget_component",
             content="OAuth gateway",
             metadata={"budget_id": "BUD-1"},
@@ -268,6 +270,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
 
     sql_query, params = pool.executed[1]
     sql_text = sql_query.as_string(None)
+    assert "d.source_path, d.metadata AS document_metadata" in sql_text
     assert 'INNER JOIN "public"."documents" d ON d.id = c.document_id' in sql_text
     assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s" in sql_text
     assert "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC LIMIT %(k)s" in sql_text
@@ -278,6 +281,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
     search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
     assert len(search_logs) == 1
     assert search_logs[0]["mode"] == "vector"
+    assert search_logs[0]["distance_threshold"] is None
     assert search_logs[0]["has_filters"] is False
     assert search_logs[0]["filter_count"] == 0
     assert search_logs[0]["iterative_scan"] == "off"
@@ -293,8 +297,10 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     """
     filters = SearchFilters(
         document_type="historical_budget",
-        chunk_type="budget_component",
-        client_sector="finance",
+        chunk_types=["budget_component", "budget_segment"],
+        client_sectors=["finance", "healthcare"],
+        complexity="high",
+        country="ES",
         main_technology="Python",
         year_min=2022,
         year_max=2025,
@@ -306,6 +312,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
             _unit_vector(),
             k=5,
             filters=filters,
+            distance_threshold=0.6,
             iterative_scan="strict_order",
         )
 
@@ -320,36 +327,43 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
-    assert "c.chunk_type = %(chunk_type)s" in sql_text
+    assert "c.chunk_type = ANY(%(chunk_types)s)" in sql_text
     assert "d.document_type = %(document_type)s" in sql_text
+    assert "(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)" in sql_text
     assert "d.metadata @> %(doc_contains)s" in sql_text
-    assert "c.metadata @>" not in sql_text
+    assert "c.metadata @> %(chunk_contains)s" in sql_text
     assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 1
     assert "(d.metadata ->> 'year')::integer >= %(year_min)s" in sql_text
     assert "(d.metadata ->> 'year')::integer <= %(year_max)s" in sql_text
+    assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s" in sql_text
 
     assert isinstance(params, dict)
     assert isinstance(params["query_halfvec"], HalfVector)
-    assert params["chunk_type"] == "budget_component"
+    assert params["chunk_types"] == ["budget_component", "budget_segment"]
     assert params["document_type"] == "historical_budget"
+    assert params["client_sectors"] == ["finance", "healthcare"]
     assert isinstance(params["doc_contains"], Jsonb)
     assert params["doc_contains"].obj == {
-        "client_sector": "finance",
         "main_technology": "Python",
+        "country": "ES",
     }
+    assert isinstance(params["chunk_contains"], Jsonb)
+    assert params["chunk_contains"].obj == {"complexity": "high"}
     assert params["year_min"] == 2022
     assert params["year_max"] == 2025
+    assert params["distance_threshold"] == pytest.approx(0.6)
     assert params["k"] == 5
 
     search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
     assert len(search_logs) == 1
     assert search_logs[0]["mode"] == "vector"
+    assert search_logs[0]["distance_threshold"] == pytest.approx(0.6)
     assert search_logs[0]["has_filters"] is True
-    assert search_logs[0]["filter_count"] == 6
+    assert search_logs[0]["filter_count"] == 8
     assert search_logs[0]["iterative_scan"] == "strict_order"
     assert search_logs[0]["ef_search"] == 40
     serialized_logs = str(logs)
-    for secret_value in ("finance", "Python"):
+    for secret_value in ("finance", "healthcare", "Python", "high", "ES"):
         assert secret_value not in serialized_logs
 
 
@@ -477,6 +491,8 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
         ChunkMatch(
             id=21,
             document_id=9,
+            source_path="budgets/bud-9.json",
+            document_metadata={"budget_id": "BUD-9"},
             chunk_type="budget_component",
             content="HL7 FHIR R4 patient mapping",
             metadata={"budget_id": "BUD-9"},
@@ -492,6 +508,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
             _unit_vector(),
             k=k,
             filters=SearchFilters(),
+            distance_threshold=0.55,
         )
 
     assert matches == expected
@@ -505,21 +522,26 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     assert "plainto_tsquery('english', %(query_text)s)" in sql_text
     assert "to_tsvector('english', c.content) @@ query_ts.q" in sql_text
     assert sql_text.count("c.embedding IS NOT NULL") == 1
+    assert sql_text.count("(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s") == 1
+    assert "COALESCE(v.source_path, f.source_path) AS source_path" in sql_text
+    assert "COALESCE(v.document_metadata, f.document_metadata) AS document_metadata" in sql_text
     assert "FULL OUTER JOIN fts_candidates f ON v.id = f.id" in sql_text
     assert "ORDER BY score DESC, v.distance ASC NULLS LAST, id ASC" in sql_text
 
     assert isinstance(params, dict)
-    assert set(params.keys()) == {"query_text", "query_halfvec", "candidate_limit", "rrf_k", "k"}
+    assert set(params.keys()) == {"query_text", "query_halfvec", "candidate_limit", "rrf_k", "k", "distance_threshold"}
     assert params["query_text"] == "HL7 FHIR R4 mapping"
     assert isinstance(params["query_halfvec"], HalfVector)
     assert params["candidate_limit"] == expected_candidate_limit
     assert params["rrf_k"] == 60
     assert params["k"] == k
+    assert params["distance_threshold"] == pytest.approx(0.55)
 
     search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
     assert len(search_logs) == 1
     assert search_logs[0]["mode"] == "hybrid"
     assert search_logs[0]["k"] == k
+    assert search_logs[0]["distance_threshold"] == pytest.approx(0.55)
     assert search_logs[0]["has_filters"] is False
     assert search_logs[0]["iterative_scan"] == "off"
     assert search_logs[0]["ef_search"] == 40
@@ -535,8 +557,8 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     """
     filters = SearchFilters(
         document_type="historical_budget",
-        chunk_type="budget_component",
-        client_sector="healthcare",
+        chunk_types=["budget_component"],
+        client_sectors=["healthcare"],
         main_technology="FHIR",
         year_min=2023,
         year_max=2025,
@@ -560,8 +582,9 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
-    assert sql_text.count("c.chunk_type = %(chunk_type)s") == 2
+    assert sql_text.count("c.chunk_type = ANY(%(chunk_types)s)") == 2
     assert sql_text.count("d.document_type = %(document_type)s") == 2
+    assert sql_text.count("(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)") == 2
     assert sql_text.count("d.metadata @> %(doc_contains)s") == 2
     assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 2
     assert sql_text.count("(d.metadata ->> 'year')::integer >= %(year_min)s") == 2
@@ -570,10 +593,11 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     assert isinstance(params, dict)
     assert params["query_text"] == "HL7 FHIR R4"
     assert isinstance(params["query_halfvec"], HalfVector)
-    assert params["chunk_type"] == "budget_component"
+    assert params["chunk_types"] == ["budget_component"]
     assert params["document_type"] == "historical_budget"
+    assert params["client_sectors"] == ["healthcare"]
     assert isinstance(params["doc_contains"], Jsonb)
-    assert params["doc_contains"].obj == {"client_sector": "healthcare", "main_technology": "FHIR"}
+    assert params["doc_contains"].obj == {"main_technology": "FHIR"}
     assert params["year_min"] == 2023
     assert params["year_max"] == 2025
     assert params["candidate_limit"] == 20

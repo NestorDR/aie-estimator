@@ -106,6 +106,8 @@ async def search_chunks(
                 k=request.k,
                 mode=request.mode,
                 filters=request.filters,
+                distance_threshold=request.distance_threshold,
+                max_chunks_per_budget=request.max_chunks_per_budget,
             )
         except RetrieverUnavailableError as e:
             # Expected unconfigured state (OPENAI_API_KEY unset): log reason without recording an error exception on the span.
@@ -133,12 +135,18 @@ async def search_chunks(
 
         span.set_attribute("search.results_count", len(response.results))
         span.set_attribute("search.time_ms", response.search_time_ms)
+        span.set_attribute("search.embedding_time_ms", response.embedding_time_ms)
+        span.set_attribute("search.db_time_ms", response.db_time_ms)
+        span.set_attribute("search.low_confidence", response.low_confidence)
         log.info(
             "search_query_completed",
             mode=response.mode,
             k=response.k,
             results_count=len(response.results),
             search_time_ms=response.search_time_ms,
+            embedding_time_ms=response.embedding_time_ms,
+            db_time_ms=response.db_time_ms,
+            low_confidence=response.low_confidence,
             has_filters=has_filters,
             filter_count=filter_count,
         )

@@ -11,7 +11,6 @@ dense cosine similarity with ``'english'`` full-text search.
 """
 
 # --- Python Standard Library ---
-from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, ClassVar, Final
 
@@ -92,6 +91,8 @@ class ChunkMatch(ChunkBaseModel):
 
     id: int
     document_id: int
+    source_path: str
+    document_metadata: dict[str, Any] = Field(default_factory=dict)
     distance: float | None = None
     score: float | None = None
 
@@ -122,11 +123,15 @@ _INSERT_CHUNK_SQL: Final[Composed] = SQL(
 # Single-expression ORDER BY matches ix_chunks_embedding_hnsw_halfvec_cosine for HNSW Index Scan eligibility.
 # Unconditional INNER JOIN keeps one SQL shape for both unfiltered and filtered searches.
 _SEARCH_CHUNKS_SELECT_SQL: Final[Composed] = SQL(
-    "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "c.chunk_type, c.content, c.metadata, "
     "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance "
     "FROM {chunks_table} c "
     "INNER JOIN {documents_table} d ON d.id = c.document_id"
 ).format(chunks_table=CHUNKS_TABLE, documents_table=DOCUMENTS_TABLE)
+_DISTANCE_THRESHOLD_PREDICATE_SQL: Final[SQL] = SQL(
+    "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s"
+)
 _SEARCH_CHUNKS_ORDER_LIMIT_SQL: Final[SQL] = SQL(
     "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC LIMIT %(k)s;"
 )
@@ -146,7 +151,8 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "SELECT plainto_tsquery('english', %(query_text)s) AS q"
     "), "
     "vector_candidates AS ("
-    "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "c.chunk_type, c.content, c.metadata, "
     "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance, "
     "ROW_NUMBER() OVER (ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC) AS vec_rank "
     "FROM {chunks_table} c "
@@ -156,7 +162,8 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "LIMIT %(candidate_limit)s"
     "), "
     "fts_candidates AS ("
-    "SELECT c.id, c.document_id, c.chunk_type, c.content, c.metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "c.chunk_type, c.content, c.metadata, "
     "ROW_NUMBER() OVER ("
     "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_ts.q) DESC, c.id ASC"
     ") AS fts_rank "
@@ -170,6 +177,8 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "SELECT "
     "COALESCE(v.id, f.id) AS id, "
     "COALESCE(v.document_id, f.document_id) AS document_id, "
+    "COALESCE(v.source_path, f.source_path) AS source_path, "
+    "COALESCE(v.document_metadata, f.document_metadata) AS document_metadata, "
     "COALESCE(v.chunk_type, f.chunk_type) AS chunk_type, "
     "COALESCE(v.content, f.content) AS content, "
     "COALESCE(v.metadata, f.metadata) AS metadata, "
@@ -190,49 +199,70 @@ def _build_filter_predicates(filters: SearchFilters | None) -> tuple[list[SQL], 
 
     :return: Tuple of ``(predicates, filter_params)`` for ``WHERE`` clause composition.
     """
+    if filters is None:
+        return [], {}
+
     predicates: list[SQL] = []
     filter_params: dict[str, Any] = {}
 
-    if filters is not None:
-        if filters.chunk_type is not None:
-            predicates.append(SQL("c.chunk_type = %(chunk_type)s"))
-            filter_params["chunk_type"] = filters.chunk_type
-        if filters.document_type is not None:
-            predicates.append(SQL("d.document_type = %(document_type)s"))
-            filter_params["document_type"] = filters.document_type
+    if filters.chunk_types is not None:
+        predicates.append(SQL("c.chunk_type = ANY(%(chunk_types)s)"))
+        filter_params["chunk_types"] = list(filters.chunk_types)
+    if filters.document_type is not None:
+        predicates.append(SQL("d.document_type = %(document_type)s"))
+        filter_params["document_type"] = filters.document_type
 
-        doc_contains: dict[str, Any] = {}
-        if filters.client_sector is not None:
-            doc_contains["client_sector"] = filters.client_sector
-        if filters.main_technology is not None:
-            doc_contains["main_technology"] = filters.main_technology
-        if doc_contains:
-            predicates.append(SQL("d.metadata @> %(doc_contains)s"))
-            filter_params["doc_contains"] = Jsonb(doc_contains)
+    # Combine single-value document metadata filters into one JSONB check (@> means "contains") so PostgreSQL can use the GIN index.
+    doc_contains = {
+        key: value
+        for key in ("main_technology", "country")
+        if (value := getattr(filters, key)) is not None
+    }
+    if doc_contains:
+        predicates.append(SQL("d.metadata @> %(doc_contains)s"))
+        filter_params["doc_contains"] = Jsonb(doc_contains)
 
-        if filters.year_min is not None or filters.year_max is not None:
-            # Guard numeric casts once so heterogeneous documents never fail with InvalidTextRepresentation.
-            predicates.append(SQL("jsonb_typeof(d.metadata -> 'year') = 'number'"))
-            if filters.year_min is not None:
-                predicates.append(SQL("(d.metadata ->> 'year')::integer >= %(year_min)s"))
-                filter_params["year_min"] = filters.year_min
-            if filters.year_max is not None:
-                predicates.append(SQL("(d.metadata ->> 'year')::integer <= %(year_max)s"))
-                filter_params["year_max"] = filters.year_max
+    # Use = ANY(...) for multi-value sector filtering because JSONB @> (contains) cannot match a list of alternative values.
+    if filters.client_sectors is not None:
+        predicates.append(SQL("(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)"))
+        filter_params["client_sectors"] = list(filters.client_sectors)
+
+    # Filter chunk-level complexity via JSONB @> (contains), so PostgreSQL can use the chunks metadata GIN index.
+    if filters.complexity is not None:
+        predicates.append(SQL("c.metadata @> %(chunk_contains)s"))
+        filter_params["chunk_contains"] = Jsonb({"complexity": filters.complexity})
+
+    if filters.year_min is not None or filters.year_max is not None:
+        # Check that 'year' is a JSON number before casting to integer so non-numeric values in other document types do not raise a SQL error.
+        predicates.append(SQL("jsonb_typeof(d.metadata -> 'year') = 'number'"))
+        if filters.year_min is not None:
+            predicates.append(SQL("(d.metadata ->> 'year')::integer >= %(year_min)s"))
+            filter_params["year_min"] = filters.year_min
+        if filters.year_max is not None:
+            predicates.append(SQL("(d.metadata ->> 'year')::integer <= %(year_max)s"))
+            filter_params["year_max"] = filters.year_max
 
     return predicates, filter_params
 
 
-def _build_filtered_search_query(filters: SearchFilters | None) -> tuple[Composed, dict[str, Any]]:
+def _build_filtered_search_query(
+    filters: SearchFilters | None,
+    *,
+    distance_threshold: float | None = None,
+) -> tuple[Composed, dict[str, Any]]:
     """
     Assemble the parameterized ``chunks INNER JOIN documents`` cosine search query and filter params.
 
     :param filters: Optional validated metadata filters.
+    :param distance_threshold: Optional maximum cosine distance cutoff pushed into SQL ``WHERE``.
 
     :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds the ``WHERE`` clause.
     """
     filter_predicates, filter_params = _build_filter_predicates(filters)
-    where_clause = SQL(" AND ").join([SQL("c.embedding IS NOT NULL"), *filter_predicates])
+    where_predicates = [SQL("c.embedding IS NOT NULL"), *filter_predicates]
+    if distance_threshold is not None:
+        where_predicates.append(_DISTANCE_THRESHOLD_PREDICATE_SQL)
+    where_clause = SQL(" AND ").join(where_predicates)
     composed = SQL("{select_sql} WHERE {where_clause} {order_limit_sql}").format(
         select_sql=_SEARCH_CHUNKS_SELECT_SQL,
         where_clause=where_clause,
@@ -241,16 +271,25 @@ def _build_filtered_search_query(filters: SearchFilters | None) -> tuple[Compose
     return composed, filter_params
 
 
-def _build_hybrid_search_query(filters: SearchFilters | None) -> tuple[Composed, dict[str, Any]]:
+def _build_hybrid_search_query(
+    filters: SearchFilters | None,
+    *,
+    distance_threshold: float | None = None,
+) -> tuple[Composed, dict[str, Any]]:
     """
     Assemble the single-CTE hybrid vector + English full-text RRF query and shared filter params.
 
     :param filters: Optional validated metadata filters applied identically to both CTE legs.
+    :param distance_threshold: Optional maximum cosine distance cutoff applied only to ``vector_candidates``.
 
     :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds shared filters.
     """
     filter_predicates, filter_params = _build_filter_predicates(filters)
-    vector_where = SQL(" AND ").join([SQL("c.embedding IS NOT NULL"), *filter_predicates])
+    vector_predicates = [SQL("c.embedding IS NOT NULL"), *filter_predicates]
+    if distance_threshold is not None:
+        # Apply the distance limit only to vector matches so keyword-only full-text matches (distance=None) are still returned.
+        vector_predicates.append(_DISTANCE_THRESHOLD_PREDICATE_SQL)
+    vector_where = SQL(" AND ").join(vector_predicates)
     # Expression to_tsvector('english', c.content) must match ix_chunks_content_fts_gin so PostgreSQL selects GIN.
     fts_where = SQL(" AND ").join([SQL("to_tsvector('english', c.content) @@ query_ts.q"), *filter_predicates])
     composed = _HYBRID_SEARCH_TEMPLATE_SQL.format(
@@ -265,7 +304,7 @@ def _build_hybrid_search_query(filters: SearchFilters | None) -> tuple[Composed,
 def _validate_search_inputs(
     *,
     k: int,
-    query_vector: Sequence[float],
+    query_vector: list[float],
     query_text: str | None = None,
 ) -> None:
     """
@@ -334,7 +373,7 @@ class VectorStoreRepository:
         source_path: str,
         document_type: str,
         doc_metadata: dict[str, Any],
-        chunks: Sequence[ChunkInsert],
+        chunks: list[ChunkInsert],
     ) -> int:
         """
         Persist one document row and all its chunk rows atomically in a single transaction.
@@ -400,6 +439,7 @@ class VectorStoreRepository:
         params: dict[str, Any],
         k: int,
         filters: SearchFilters | None,
+        distance_threshold: float | None,
         iterative_scan: IterativeScanMode,
         ef_search: int,
     ) -> list[ChunkMatch]:
@@ -411,6 +451,7 @@ class VectorStoreRepository:
         :param params: Named query bind parameters.
         :param k: Requested maximum result count.
         :param filters: Optional metadata filters controlling ``hnsw.iterative_scan`` activation.
+        :param distance_threshold: Optional cosine distance cutoff recorded in telemetry.
         :param iterative_scan: Configured ``hnsw.iterative_scan`` mode when filters are active.
         :param ef_search: Configured ``hnsw.ef_search`` beam width for this transaction.
 
@@ -426,7 +467,7 @@ class VectorStoreRepository:
             conn.transaction(),
             conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
         ):
-            # HNSW ef_search controls the candidate list size; 40 is the pgvector and application default.
+            # HNSW ef_search (ef = exploration factor) controls the candidate list size; 40 is the pgvector and application default.
             # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
             # Iterative scans can continue searching when filters leave too few results:
             # - off: disables iterative scanning (pgvector default).
@@ -449,6 +490,7 @@ class VectorStoreRepository:
             mode=mode,
             k=k,
             results_count=len(matches),
+            distance_threshold=distance_threshold,
             has_filters=has_filters,
             filter_count=filter_count,
             iterative_scan=effective_iterative_scan,
@@ -458,10 +500,11 @@ class VectorStoreRepository:
 
     async def search_by_cosine_distance(
         self,
-        query_vector: Sequence[float],
+        query_vector: list[float],
         *,
         k: int = 5,
         filters: SearchFilters | None = None,
+        distance_threshold: float | None = None,
         iterative_scan: IterativeScanMode = "strict_order",
         ef_search: int = DEFAULT_HNSW_EF_SEARCH,
     ) -> list[ChunkMatch]:
@@ -471,6 +514,7 @@ class VectorStoreRepository:
         :param query_vector: Dense 1536-dimensional query embedding.
         :param k: Maximum number of nearest chunks to return (must be >= 1).
         :param filters: Optional relational and JSONB metadata filters.
+        :param distance_threshold: Optional maximum cosine distance cutoff pushed into SQL ``WHERE``.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
         :param ef_search: pgvector ``hnsw.ef_search`` beam width applied transaction-locally.
 
@@ -478,19 +522,25 @@ class VectorStoreRepository:
         :raises ValueError: If ``k < 1`` or ``query_vector`` does not have 1536 dimensions.
         """
         _validate_search_inputs(k=k, query_vector=query_vector)
-        search_sql, filter_params = _build_filtered_search_query(filters)
+        search_sql, filter_params = _build_filtered_search_query(
+            filters,
+            distance_threshold=distance_threshold,
+        )
         # Bind HalfVector so PostgreSQL matches the (embedding::halfvec(1536)) expression index instead of falling back to Seq Scan.
         params: dict[str, Any] = {
             "query_halfvec": HalfVector(query_vector),
             "k": k,
             **filter_params,
         }
+        if distance_threshold is not None:
+            params["distance_threshold"] = distance_threshold
         return await self._execute_chunk_search(
             mode="vector",
             search_sql=search_sql,
             params=params,
             k=k,
             filters=filters,
+            distance_threshold=distance_threshold,
             iterative_scan=iterative_scan,
             ef_search=ef_search,
         )
@@ -498,10 +548,11 @@ class VectorStoreRepository:
     async def search_hybrid(
         self,
         query_text: str,
-        query_vector: Sequence[float],
+        query_vector: list[float],
         *,
         k: int = 5,
         filters: SearchFilters | None = None,
+        distance_threshold: float | None = None,
         iterative_scan: IterativeScanMode = "strict_order",
         ef_search: int = DEFAULT_HNSW_EF_SEARCH,
     ) -> list[ChunkMatch]:
@@ -512,6 +563,7 @@ class VectorStoreRepository:
         :param query_vector: Dense 1536-dimensional query embedding.
         :param k: Maximum number of matching chunks to return (must be >= 1).
         :param filters: Optional relational and JSONB metadata filters applied to both legs.
+        :param distance_threshold: Optional maximum cosine distance cutoff applied to dense vector candidates only.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
         :param ef_search: pgvector ``hnsw.ef_search`` beam width applied transaction-locally.
 
@@ -523,10 +575,13 @@ class VectorStoreRepository:
             query_vector=query_vector,
             query_text=query_text,
         )
-        search_sql, filter_params = _build_hybrid_search_query(filters)
+        search_sql, filter_params = _build_hybrid_search_query(
+            filters,
+            distance_threshold=distance_threshold,
+        )
         # Hybrid search runs two separate ranked queries (vector similarity and full-text match) and combines their ranks via RRF.
         # Fetching only k rows from each query would drop chunks that rank high in one search (e.g., #1 on an exact acronym)
-        # but just outside top-k in the other; max(k * 4, 20) gives both lists enough overlap to combine accurately while keeping each CTE bounded (<= 200 rows since k <= 50).
+        # but just outside top-k in the other; max(k * 4, 20) gives both lists enough overlap to combine accurately while keeping each CTE bounded.
         candidate_limit = max(k * _HYBRID_CANDIDATE_MULTIPLIER, _MIN_HYBRID_CANDIDATES)
         params: dict[str, Any] = {
             "query_text": query_text,
@@ -536,12 +591,15 @@ class VectorStoreRepository:
             "k": k,
             **filter_params,
         }
+        if distance_threshold is not None:
+            params["distance_threshold"] = distance_threshold
         return await self._execute_chunk_search(
             mode="hybrid",
             search_sql=search_sql,
             params=params,
             k=k,
             filters=filters,
+            distance_threshold=distance_threshold,
             iterative_scan=iterative_scan,
             ef_search=ef_search,
         )

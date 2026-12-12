@@ -139,12 +139,12 @@ def test_compose_search_queries_behavior(query: EstimationQuery, expected: list[
 @pytest.mark.parametrize(
     ("sector", "expected_filter"),
     [
-        ("finance", SearchFilters(client_sector="finance")),
-        ("ecommerce", SearchFilters(client_sector="ecommerce")),
-        ("healthcare", SearchFilters(client_sector="healthcare")),
-        ("industrial", SearchFilters(client_sector="industrial")),
-        ("  Healthcare  ", SearchFilters(client_sector="healthcare")),
-        ("ECOMMERCE", SearchFilters(client_sector="ecommerce")),
+        ("finance", SearchFilters(client_sectors=["finance"])),
+        ("ecommerce", SearchFilters(client_sectors=["ecommerce"])),
+        ("healthcare", SearchFilters(client_sectors=["healthcare"])),
+        ("industrial", SearchFilters(client_sectors=["industrial"])),
+        ("  Healthcare  ", SearchFilters(client_sectors=["healthcare"])),
+        ("ECOMMERCE", SearchFilters(client_sectors=["ecommerce"])),
         ("aerospace", None),
         ("   ", None),
         (None, None),
@@ -168,7 +168,7 @@ def test_build_search_filters_conservative_sector_projection(
     """
     GIVEN an EstimationQuery with corpus-aligned, capitalized, out-of-corpus, or missing sector
     WHEN build_search_filters is invoked
-    THEN only corpus-aligned sectors map to SearchFilters(client_sector=...) and all others return None.
+    THEN only corpus-aligned sectors map to SearchFilters(client_sectors=[...]) and all others return None.
 
     :param sector: Raw sector value on EstimationQuery.
     :param expected_filter: Expected SearchFilters instance or None.
@@ -216,7 +216,7 @@ async def test_reformulate_rejects_blank_transcript_without_calling_llm(blank_tr
                 regulations=["GDPR"],
             ),
             ["E-commerce checkout API, Ruby on Rails, ecommerce, ES, GDPR, Stripe checkout flow"],
-            SearchFilters(client_sector="ecommerce"),
+            SearchFilters(client_sectors=["ecommerce"]),
         ),
         (
             "02_ambiguous: We are debating between an invoicing portal, customer CRM, or analytics dashboard.",
