@@ -7,6 +7,8 @@ The prompt template engine in [`loader.py`](../backend/src/aie_estimator/foundat
 - `critic/v1/`: Structured Critic audit templates (`system.j2`, `user.j2`).
 - `metadata_extraction/v1/`: Post-turn `ProjectMetadata` delta and retraction extraction (`system.j2`, `user.j2`).
 - `conversation_summary/v1/`: Cumulative rolling summarization of evicted turns (`system.j2`, `user.j2`).
+- `query_reformulation/v1/`: Transcript-to-`EstimationQuery` extraction (`render_query_reformulation_prompt` over `system.j2` / `user.j2`) and degraded single-query rewrite fallback (`render_query_reformulation_fallback_prompt` over `fallback_system.j2` / `user.j2`); see [RAG Query Reformulation](rag-query-reformulation.md).
+- `rag_estimation/v1/`: Source-grounded hours estimation (`render_rag_estimation_prompt` over `system.j2` / `user.j2` with optional `<correction>` retry feedback); see [RAG Grounded Generation](rag-grounded-generation.md).
 
 ---
 

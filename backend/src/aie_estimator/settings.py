@@ -39,6 +39,8 @@ IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
 DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
 DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD: Final[float] = 0.6
 DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET: Final[int] = 2
+DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS: Final[int] = 4000
+DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS: Final[int] = 8000
 
 
 class Environment(str, Enum):
@@ -103,6 +105,12 @@ class Settings(BaseSettings):
     # Retrieval discipline settings (RAG pipeline)
     retrieval_distance_threshold: float = Field(default=DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD, ge=0.0, le=2.0)
     retrieval_max_chunks_per_budget: int = Field(default=DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET, ge=1)
+
+    # Grounded RAG generation settings (RAG pipeline)
+    rag_input_context_max_tokens: int = Field(default=DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS, ge=256)
+    rag_context_use_u_pattern: bool = True   # Places best chunks at start and end of context to increase attention
+    rag_generation_model: str = DEFAULT_FAST_PROFILE
+    rag_output_generation_max_tokens: int = Field(default=DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS, ge=1)
 
     # Cache settings
     redis_host: str = "localhost"

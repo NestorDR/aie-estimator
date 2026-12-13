@@ -27,6 +27,7 @@ from aie_estimator.generation.rag.chunking.strategies.recursive import Recursive
 from aie_estimator.generation.rag.chunking.strategies.semantic import SemanticChunker
 from aie_estimator.generation.rag.chunking.structural import JSONStructuralChunker
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
@@ -157,5 +158,31 @@ def get_query_reformulator(
     return QueryReformulator(
         model=settings.query_reformulator_model,
         max_tokens=settings.query_reformulator_max_tokens,
+    )
+
+
+def get_rag_estimator(
+    reformulator: QueryReformulator | None = Depends(get_query_reformulator),
+    retriever: SemanticRetriever = Depends(get_semantic_retriever),
+    settings: Settings = Depends(get_settings),
+) -> RagEstimator | None:
+    """
+    Construct the ``RagEstimator`` when a ``QueryReformulator`` is available.
+
+    :param reformulator: Optional ``QueryReformulator`` (``None`` when no chat LLM key is set).
+    :param retriever: Configured ``SemanticRetriever`` bound to the vector store.
+    :param settings: Application settings providing context budget, ordering, and generation model defaults.
+
+    :return: Configured ``RagEstimator``, or ``None`` when no chat LLM key is set.
+    """
+    if reformulator is None:
+        return None
+    return RagEstimator(
+        reformulator=reformulator,
+        retriever=retriever,
+        model=settings.rag_generation_model,
+        max_output_generation_tokens=settings.rag_output_generation_max_tokens,
+        max_input_context_tokens=settings.rag_input_context_max_tokens,
+        use_u_pattern=settings.rag_context_use_u_pattern,
     )
 

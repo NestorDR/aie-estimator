@@ -55,10 +55,19 @@ def _make_retriever_doubles(
     cosine_matches: list[ChunkMatch] | None = None,
     hybrid_matches: list[ChunkMatch] | None = None,
 ) -> tuple[MagicMock, MagicMock]:
-    """Build mocked ``OpenAIEmbedder`` and ``VectorStoreRepository`` collaborators for retriever unit tests."""
+    """
+    Build mocked ``OpenAIEmbedder`` and ``VectorStoreRepository`` collaborators for retriever unit tests.
+
+    :param query_vec: Optional embedding vector returned by ``embed_one`` and ``embed_many``.
+    :param cosine_matches: Optional rows returned by ``search_by_cosine_distance``.
+    :param hybrid_matches: Optional rows returned by ``search_hybrid``.
+
+    :return: Tuple of mocked ``(embedder, repository)`` collaborators.
+    """
     default_vec = [0.0] * EMBEDDING_DIMENSIONS if query_vec is None else query_vec
     embedder = MagicMock(spec=OpenAIEmbedder)
     embedder.embed_one = AsyncMock(return_value=default_vec)
+    embedder.embed_many = AsyncMock(return_value=[default_vec])
 
     repository = MagicMock(spec=VectorStoreRepository)
     repository.search_by_cosine_distance = AsyncMock(
@@ -301,3 +310,135 @@ def test_select_diverse_matches_soft_cap_and_round_robin_backfill(
     matches = [_make_match(idx, doc_id, distance=0.1 * idx) for idx, doc_id in enumerate(doc_sequence, start=1)]
     selected = _select_diverse_matches(matches, k=k, max_chunks_per_budget=cap)
     assert [m.id for m in selected] == expected_ids
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_queries", [[], ["   "], ["valid query", "\t\n"]], ids=["empty", "single_blank", "contains_blank"])
+async def test_search_multi_rejects_empty_or_blank_queries(bad_queries: list[str]) -> None:
+    """
+    GIVEN an empty queries list or a list containing a whitespace-only query
+    WHEN SemanticRetriever.search_multi is awaited
+    THEN ValueError is raised before calling the embedder or repository.
+
+    :param bad_queries: Invalid queries list.
+    """
+    embedder, repository = _make_retriever_doubles()
+    retriever = SemanticRetriever(repository=repository, embedder=embedder)
+
+    with pytest.raises(ValueError, match=r"non-empty list"):
+        await retriever.search_multi(bad_queries, k=5)
+
+    embedder.embed_one.assert_not_called()
+    embedder.embed_many.assert_not_called()
+    repository.search_by_cosine_distance.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_search_multi_raises_when_embedder_is_none() -> None:
+    """
+    GIVEN a SemanticRetriever initialized with embedder=None
+    WHEN SemanticRetriever.search_multi is awaited
+    THEN RetrieverUnavailableError is raised without querying the repository.
+    """
+    _, repository = _make_retriever_doubles()
+    retriever = SemanticRetriever(repository=repository, embedder=None)
+
+    with pytest.raises(RetrieverUnavailableError, match=r"not available"):
+        await retriever.search_multi(["OAuth2", "Stripe billing"], k=5)
+
+    repository.search_by_cosine_distance.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_search_multi_single_query_delegates_without_embed_many() -> None:
+    """
+    GIVEN a single-element queries list
+    WHEN SemanticRetriever.search_multi is awaited
+    THEN it delegates to single-query search using embed_one without calling embed_many.
+    """
+    query_vec = [0.4] * EMBEDDING_DIMENSIONS
+    embedder, repository = _make_retriever_doubles(
+        query_vec=query_vec,
+        cosine_matches=[_make_match(7, 1, distance=0.12)],
+    )
+    retriever = SemanticRetriever(repository=repository, embedder=embedder)
+
+    response = await retriever.search_multi(["OAuth2 gateway"], k=3)
+
+    embedder.embed_one.assert_awaited_once_with("OAuth2 gateway")
+    embedder.embed_many.assert_not_called()
+    assert response.query == "OAuth2 gateway"
+    assert [r.chunk_id for r in response.results] == [7]
+
+
+@pytest.mark.anyio
+async def test_search_multi_vector_batches_dedups_best_distance_and_enforces_budget_cap() -> None:
+    """
+    GIVEN 3 sub-queries returning overlapping chunk IDs and >max_chunks_per_budget hits from doc 1
+    WHEN SemanticRetriever.search_multi runs in vector mode
+    THEN embed_many is called once, overlapping chunk_id keeps lowest distance, and the per-budget cap applies once across the combined list.
+    """
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS, [0.3] * EMBEDDING_DIMENSIONS]
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=vecs)
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            [_make_match(10, 1, distance=0.35), _make_match(11, 1, distance=0.18)],
+            [_make_match(10, 1, distance=0.10), _make_match(12, 1, distance=0.15)],
+            [_make_match(10, 1, distance=0.45), _make_match(20, 2, distance=0.22), _make_match(21, 3, distance=0.25)],
+        ]
+    )
+    filters = SearchFilters(client_sectors=["ecommerce"])
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_budget=2)
+
+    response = await retriever.search_multi(
+        ["OAuth2", "Stripe checkout", "order tracking"],
+        k=4,
+        mode="vector",
+        filters=filters,
+    )
+
+    embedder.embed_many.assert_awaited_once_with(["OAuth2", "Stripe checkout", "order tracking"])
+    assert repository.search_by_cosine_distance.await_count == 3
+    assert response.query == "OAuth2 | Stripe checkout | order tracking"
+    assert response.low_confidence is False
+    # Dedup best distances: 10 (0.10, doc 1), 12 (0.15, doc 1), 11 (0.18, doc 1 -> capped!), 20 (0.22, doc 2), 21 (0.25, doc 3).
+    assert [r.chunk_id for r in response.results] == [10, 12, 20, 21]
+    assert response.results[0].distance == pytest.approx(0.10)
+
+
+@pytest.mark.anyio
+async def test_search_multi_hybrid_dedups_by_highest_score_then_distance_and_chunk_id() -> None:
+    """
+    GIVEN overlapping chunk IDs in hybrid mode with identical RRF scores and nullable distances
+    WHEN SemanticRetriever.search_multi runs in hybrid mode
+    THEN highest score wins, ties break by lowest non-null distance then chunk_id, and low_confidence=True when empty.
+    """
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=vecs)
+    repository.search_hybrid = AsyncMock(
+        side_effect=[
+            [
+                _make_match(30, 1, distance=None, score=0.020),
+                _make_match(31, 2, distance=0.30, score=0.020),
+            ],
+            [
+                _make_match(30, 1, distance=0.15, score=0.030),
+                _make_match(32, 3, distance=None, score=0.020),
+            ],
+        ]
+    )
+    retriever = SemanticRetriever(repository=repository, embedder=embedder)
+
+    response = await retriever.search_multi(["HL7 FHIR", "patient records"], k=3, mode="hybrid")
+
+    assert [r.chunk_id for r in response.results] == [30, 31, 32]
+    assert response.results[0].score == pytest.approx(0.030)
+    assert response.results[0].distance == pytest.approx(0.15)
+
+    # Empty hybrid results trigger low_confidence=True.
+    repository.search_hybrid = AsyncMock(side_effect=[[], []])
+    empty_response = await retriever.search_multi(["unknown one", "unknown two"], k=3, mode="hybrid")
+    assert empty_response.results == []
+    assert empty_response.low_confidence is True

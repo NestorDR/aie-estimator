@@ -26,6 +26,7 @@ from aie_estimator.schemas.estimations import (
     OutputFormat,
     ProjectType,
 )
+from aie_estimator.schemas.query_reformulation import EstimationQuery
 from aie_estimator.generation.conversation.models import Message, ProjectMetadata
 from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.settings import get_settings
@@ -227,5 +228,31 @@ def render_query_reformulation_fallback_prompt(*, transcript: str) -> tuple[str,
     """
     system = _ENV.get_template("query_reformulation/v1/fallback_system.j2").render()
     user = _ENV.get_template("query_reformulation/v1/user.j2").render(transcript=transcript)
+    return system, user
+
+
+def render_rag_estimation_prompt(
+    *,
+    structured_query: EstimationQuery,
+    context_block: str,
+    correction_feedback: str | None = None,
+) -> tuple[str, str]:
+    """
+    Render system and user prompts for grounded RAG software estimation.
+
+    :param structured_query: Distilled ``EstimationQuery`` project brief.
+    :param context_block: Assembled XML ``<source>`` context string.
+    :param correction_feedback: Optional validation feedback appended during corrective retry.
+
+    :return: Tuple of ``(system_prompt, user_prompt)`` ready for structured ``Estimate`` dispatch.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for ``rag_estimation/v1`` do not exist.
+    :raises jinja2.exceptions.UndefinedError: If required context parameters are missing during rendering.
+    """
+    system = _ENV.get_template("rag_estimation/v1/system.j2").render()
+    user = _ENV.get_template("rag_estimation/v1/user.j2").render(
+        project_brief_json=structured_query.model_dump_json(indent=2),
+        context_block=context_block,
+        correction_feedback=correction_feedback,
+    )
     return system, user
 

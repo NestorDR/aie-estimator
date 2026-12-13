@@ -11,10 +11,12 @@ from aie_estimator.foundation.prompts.loader import (
     render_metadata_extraction_prompt,
     render_query_reformulation_fallback_prompt,
     render_query_reformulation_prompt,
+    render_rag_estimation_prompt,
     render_tier_estimation_prompt,
     resolve_prompt_version,
 )
 from aie_estimator.schemas.acb import CriticFeedback, CriticIssue
+from aie_estimator.schemas.query_reformulation import EstimationQuery
 from aie_estimator.schemas.estimations import (
     BaseTierEstimation,
     ComponentEstimation,
@@ -294,6 +296,53 @@ def test_render_query_reformulation_user_template_strict_undefined() -> None:
     template = _ENV.get_template("query_reformulation/v1/user.j2")
     with pytest.raises(UndefinedError, match=r"transcript"):
         template.render()
+
+
+def test_render_rag_estimation_prompt_initial_and_correction() -> None:
+    """
+    GIVEN a structured EstimationQuery, assembled XML context_block, and optional correction_feedback
+    WHEN render_rag_estimation_prompt is called
+    THEN system.j2 enforces source-only grounding and user.j2 includes <project_brief>/<sources> with <correction> only on retry.
+    """
+    query = EstimationQuery(
+        function="E-commerce checkout API",
+        capabilities=["Stripe payment flow"],
+        sector="ecommerce",
+    )
+    context_block = '<source id="12" document_id="3" chunk_type="budget_component">Stripe gateway: 40h</source>'
+
+    system_prompt, initial_user = render_rag_estimation_prompt(
+        structured_query=query,
+        context_block=context_block,
+    )
+    assert "ONLY from <source>" in system_prompt
+    assert '`confidence`: `"insufficient"`' in system_prompt
+    assert "<project_brief>" in initial_user
+    assert "E-commerce checkout API" in initial_user
+    assert "<sources>" in initial_user
+    assert context_block in initial_user
+    assert "<correction>" not in initial_user
+
+    _, retry_user = render_rag_estimation_prompt(
+        structured_query=query,
+        context_block=context_block,
+        correction_feedback="Remove fabricated source_id values [999].",
+    )
+    assert "<project_brief>" in retry_user
+    assert "<sources>" in retry_user
+    assert "<correction>" in retry_user
+    assert "Remove fabricated source_id values [999]." in retry_user
+
+
+def test_render_rag_estimation_user_template_strict_undefined() -> None:
+    """
+    GIVEN rag_estimation/v1/user.j2 rendered directly without required context variables
+    WHEN StrictUndefined evaluates the template
+    THEN UndefinedError is raised immediately.
+    """
+    template = _ENV.get_template("rag_estimation/v1/user.j2")
+    with pytest.raises(UndefinedError, match=r"project_brief_json"):
+        template.render(context_block="", correction_feedback=None)
 
 
 

@@ -11,12 +11,15 @@ import pytest
 # --- App modules ---
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry,
+    get_rag_estimator,
     get_rag_ingestor,
     get_semantic_retriever,
 )
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.ingestor import RagIngestor
+from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.settings import Environment, Settings
 
@@ -100,3 +103,30 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
     assert retriever.ef_search == 80
     assert retriever.distance_threshold == 0.45
     assert retriever.max_chunks_per_budget == 3
+
+
+def test_get_rag_estimator_returns_none_without_reformulator_and_wires_settings() -> None:
+    """
+    GIVEN an optional QueryReformulator, SemanticRetriever, and Settings
+    WHEN get_rag_estimator is invoked
+    THEN it returns None when reformulator is None and wires Settings bounds into RagEstimator otherwise.
+    """
+    retriever = MagicMock(spec=SemanticRetriever)
+    settings = Settings(
+        app_env=Environment.TEST,
+        rag_generation_model="reasoner-deep",
+        rag_output_generation_max_tokens=4096,
+        rag_input_context_max_tokens=2048,
+        rag_context_use_u_pattern=False,
+    )
+
+    assert get_rag_estimator(reformulator=None, retriever=retriever, settings=settings) is None
+
+    reformulator = MagicMock(spec=QueryReformulator)
+    estimator = get_rag_estimator(reformulator=reformulator, retriever=retriever, settings=settings)
+
+    assert isinstance(estimator, RagEstimator)
+    assert estimator.model == "reasoner-deep"
+    assert estimator.max_output_generation_tokens == 4096
+    assert estimator.max_input_context_tokens == 2048
+    assert estimator.use_u_pattern is False

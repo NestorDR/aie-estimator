@@ -93,7 +93,12 @@ class ChunkMatch(ChunkBaseModel):
     document_id: int
     source_path: str
     document_metadata: dict[str, Any] = Field(default_factory=dict)
+    # Cosine distance from the query vector (0 = identical, 2 = opposite; lower is better).
+    # Always set in vector mode; can be None in hybrid mode when a chunk matched only by keyword search.
     distance: float | None = None
+    # Combined relevance score computed by PostgreSQL in hybrid mode (higher is better; None in vector mode).
+    # Uses RRF (Reciprocal Rank Fusion): 1 / (60 + vector_rank) + 1 / (60 + text_rank), with 0 for any list
+    # the chunk did not match (for example, #1 in both lists scores 2/61 ~= 0.033; #1 in one list scores 1/61 ~= 0.016).
     score: float | None = None
 
 

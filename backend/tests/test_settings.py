@@ -37,6 +37,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"retrieval_distance_threshold": -0.01}, ValidationError, r"greater than or equal to 0"),
         ({"retrieval_distance_threshold": 2.01}, ValidationError, r"less than or equal to 2"),
         ({"retrieval_max_chunks_per_budget": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"rag_input_context_max_tokens": 255}, ValidationError, r"greater than or equal to 256"),
+        ({"rag_output_generation_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
     ],
     ids=[
         "invalid_env_string",
@@ -55,6 +57,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "retrieval_distance_threshold_below_min",
         "retrieval_distance_threshold_above_max",
         "retrieval_max_chunks_per_budget_non_positive",
+        "rag_input_context_max_tokens_below_min",
+        "rag_output_generation_max_tokens_non_positive",
     ],
 )
 def test_settings_initialization_validation_errors(
@@ -199,6 +203,10 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("hnsw_ef_search", 40),
         ("query_reformulator_model", "reasoner-fast"),
         ("query_reformulator_max_tokens", 6000),
+        ("rag_input_context_max_tokens", 4000),
+        ("rag_context_use_u_pattern", True),
+        ("rag_generation_model", "reasoner-fast"),
+        ("rag_output_generation_max_tokens", 8000),
     ],
     ids=[
         "enable_exact_cache",
@@ -223,6 +231,10 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         "hnsw_ef_search",
         "query_reformulator_model",
         "query_reformulator_max_tokens",
+        "rag_input_context_max_tokens",
+        "rag_context_use_u_pattern",
+        "rag_generation_model",
+        "rag_output_generation_max_tokens",
     ],
 )
 def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
@@ -277,6 +289,11 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         # Query reformulation
         ("QUERY_REFORMULATOR_MODEL", "reasoner-deep", "query_reformulator_model", "reasoner-deep"),
         ("QUERY_REFORMULATOR_MAX_TOKENS", "2048", "query_reformulator_max_tokens", 2048),
+        # Grounded RAG generation
+        ("RAG_INPUT_CONTEXT_MAX_TOKENS", "2048", "rag_input_context_max_tokens", 2048),
+        ("RAG_CONTEXT_USE_U_PATTERN", "false", "rag_context_use_u_pattern", False),
+        ("RAG_GENERATION_MODEL", "reasoner-deep", "rag_generation_model", "reasoner-deep"),
+        ("RAG_OUTPUT_GENERATION_MAX_TOKENS", "4096", "rag_output_generation_max_tokens", 4096),
     ],
     ids=[
         "enable_exact_cache_false",
@@ -306,6 +323,10 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         "hnsw_ef_search",
         "query_reformulator_model",
         "query_reformulator_max_tokens",
+        "rag_input_context_max_tokens",
+        "rag_context_use_u_pattern_false",
+        "rag_generation_model",
+        "rag_output_generation_max_tokens",
     ],
 )
 def test_settings_environment_variable_overrides(
