@@ -112,6 +112,13 @@ class Settings(BaseSettings):
     rag_generation_model: str = DEFAULT_FAST_PROFILE
     rag_output_generation_max_tokens: int = Field(default=DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS, ge=1)
 
+    # RAG API security, rate-limiting, and idempotency settings
+    retrieval_api_key: SecretStr | None = None
+    estimate_api_key: SecretStr | None = None
+    retrieval_rate_limit_per_minute: int = Field(default=120, ge=1)
+    estimate_rate_limit_per_minute: int = Field(default=10, ge=1)
+    idempotency_ttl_seconds: int = Field(default=SECONDS_PER_DAY, ge=1)
+
     # Cache settings
     redis_host: str = "localhost"
     redis_port: int = 6379

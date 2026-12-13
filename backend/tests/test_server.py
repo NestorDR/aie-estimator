@@ -1,8 +1,10 @@
 # tests/test_server.py
 
 # --- Python Standard Library ---
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 # --- Third Party Libraries ---
 from fastapi import FastAPI
@@ -10,6 +12,7 @@ from fastapi.testclient import TestClient
 import psycopg
 from pydantic import SecretStr
 import pytest
+import structlog
 
 # --- App modules ---
 from aie_estimator.foundation.attachments.extractor import AttachmentExtractionError
@@ -292,4 +295,124 @@ def test_server_lifespan_raises_runtime_error_when_open_pool_fails() -> None:
         TestClient(test_app),
     ):
         pass
+
+
+def test_request_id_middleware_preserves_mints_and_unbinds_contextvars(
+    client: TestClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    GIVEN requests with and without an X-Request-ID header
+    WHEN handled by the FastAPI server
+    THEN X-Request-ID is echoed or minted as UUIDv4, bound into logs, and unbound on exit.
+
+    :param client: Shared TestClient fixture.
+    :param caplog: Pytest log capture fixture.
+    """
+    structlog.contextvars.unbind_contextvars("request_id")
+    with caplog.at_level(logging.INFO):
+        explicit = client.get("/api/v1/sessions/missing-id", headers={"X-Request-ID": "req-custom-123"})
+        minted = client.get("/")
+
+    assert explicit.status_code == 404
+    assert explicit.headers["X-Request-ID"] == "req-custom-123"
+    assert "req-custom-123" in caplog.text
+    assert minted.status_code == 200
+    minted_uuid = UUID(minted.headers["X-Request-ID"])
+    assert minted_uuid.version == 4
+    assert structlog.contextvars.get_contextvars().get("request_id") is None
+
+
+def test_cors_exposes_request_id_and_retry_after_headers(client: TestClient) -> None:
+    """
+    GIVEN a cross-origin request from an allowed localhost origin
+    WHEN the server returns a response
+    THEN Access-Control-Expose-Headers exposes X-Request-ID and Retry-After.
+
+    :param client: Shared TestClient fixture.
+    """
+    response = client.get("/", headers={"Origin": "http://localhost"})
+    exposed = response.headers.get("access-control-expose-headers", "")
+    assert "X-Request-ID" in exposed
+    assert "Retry-After" in exposed
+
+
+def test_openapi_registers_api_key_scheme_only_on_isolated_rag_routes() -> None:
+    """
+    GIVEN the generated OpenAPI specification
+    WHEN inspecting securitySchemes and route operations
+    THEN X-API-Key is declared for /api/v1/retrieval/search and /api/v1/estimate/from-transcript only.
+    """
+    openapi_doc = create_app().openapi()
+    schemes = openapi_doc.get("components", {}).get("securitySchemes", {})
+    assert "APIKeyHeader" in schemes
+    assert schemes["APIKeyHeader"]["name"] == "X-API-Key"
+    assert schemes["APIKeyHeader"]["in"] == "header"
+
+    paths = openapi_doc["paths"]
+    assert "security" in paths["/api/v1/retrieval/search"]["post"]
+    assert "security" in paths["/api/v1/estimate/from-transcript"]["post"]
+    assert "security" not in paths["/api/v1/search"]["post"]
+    assert "security" not in paths["/api/v1/estimate"]["post"]
+
+
+def test_server_lifespan_closes_initialized_rag_app_state_singletons() -> None:
+    """
+    GIVEN a FastAPI app whose app.state holds initialized rate_limiter and idempotency_store
+    WHEN TestClient exits the lifespan context
+    THEN both close() coroutines are awaited and app.state attributes reset to None.
+    """
+    mock_limiter = MagicMock()
+    mock_limiter.close = AsyncMock(return_value=None)
+    mock_store = MagicMock()
+    mock_store.close = AsyncMock(return_value=None)
+    test_app = create_app(settings=Settings())
+
+    with TestClient(test_app):
+        test_app.state.rate_limiter = mock_limiter
+        test_app.state.idempotency_store = mock_store
+
+    mock_limiter.close.assert_awaited_once()
+    mock_store.close.assert_awaited_once()
+    assert test_app.state.rate_limiter is None
+    assert test_app.state.idempotency_store is None
+
+
+def test_server_500_unhandled_exception_echoes_request_id(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN an unhandled RuntimeError triggering general_exception_handler
+    WHEN a client sends a request with X-Request-ID
+    THEN the HTTP 500 JSONResponse echoes X-Request-ID and unbinds contextvars.
+
+    :param app: FastAPI application fixture.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+
+    async def mock_failing_generation(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Simulate an unexpected runtime failure inside estimation generation."""
+        raise RuntimeError("Unexpected crash")
+
+    monkeypatch.setattr(
+        "aie_estimator.domain.estimations_service.EstimationService.generate_estimation",
+        mock_failing_generation,
+    )
+
+    with TestClient(app, raise_server_exceptions=False) as no_raise_client:
+        response = no_raise_client.post(
+            "/api/v1/estimate",
+            headers={"X-Request-ID": "req-500-trace"},
+            json={
+                "description": "Valid length project description for 500 header verification.",
+                "project_type": "web_saas",
+                "detail_level": "medium",
+                "output_format": "phases_table",
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == "req-500-trace"
+    assert structlog.contextvars.get_contextvars().get("request_id") is None
 

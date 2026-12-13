@@ -40,6 +40,12 @@ from aie_estimator.dependencies.persistence_dependencies import (
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry as get_chunker_registry,
     get_embedder as get_embedder,
+    get_idempotency_store as get_idempotency_store,
+    get_query_reformulator as get_query_reformulator,
+    get_rag_estimator as get_rag_estimator,
     get_rag_ingestor as get_rag_ingestor,
+    get_rate_limiter as get_rate_limiter,
     get_semantic_retriever as get_semantic_retriever,
+    require_estimate_rate_limit as require_estimate_rate_limit,
+    require_retrieval_rate_limit as require_retrieval_rate_limit,
 )

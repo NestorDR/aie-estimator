@@ -39,6 +39,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"retrieval_max_chunks_per_budget": 0}, ValidationError, r"greater than or equal to 1"),
         ({"rag_input_context_max_tokens": 255}, ValidationError, r"greater than or equal to 256"),
         ({"rag_output_generation_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_rate_limit_per_minute": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"estimate_rate_limit_per_minute": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"idempotency_ttl_seconds": 0}, ValidationError, r"greater than or equal to 1"),
     ],
     ids=[
         "invalid_env_string",
@@ -59,6 +62,9 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "retrieval_max_chunks_per_budget_non_positive",
         "rag_input_context_max_tokens_below_min",
         "rag_output_generation_max_tokens_non_positive",
+        "retrieval_rate_limit_per_minute_non_positive",
+        "estimate_rate_limit_per_minute_non_positive",
+        "idempotency_ttl_seconds_non_positive",
     ],
 )
 def test_settings_initialization_validation_errors(
@@ -207,6 +213,11 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("rag_context_use_u_pattern", True),
         ("rag_generation_model", "reasoner-fast"),
         ("rag_output_generation_max_tokens", 8000),
+        ("retrieval_api_key", None),
+        ("estimate_api_key", None),
+        ("retrieval_rate_limit_per_minute", 120),
+        ("estimate_rate_limit_per_minute", 10),
+        ("idempotency_ttl_seconds", 86400),
     ],
     ids=[
         "enable_exact_cache",
@@ -235,6 +246,11 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         "rag_context_use_u_pattern",
         "rag_generation_model",
         "rag_output_generation_max_tokens",
+        "retrieval_api_key",
+        "estimate_api_key",
+        "retrieval_rate_limit_per_minute",
+        "estimate_rate_limit_per_minute",
+        "idempotency_ttl_seconds",
     ],
 )
 def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
@@ -294,6 +310,12 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         ("RAG_CONTEXT_USE_U_PATTERN", "false", "rag_context_use_u_pattern", False),
         ("RAG_GENERATION_MODEL", "reasoner-deep", "rag_generation_model", "reasoner-deep"),
         ("RAG_OUTPUT_GENERATION_MAX_TOKENS", "4096", "rag_output_generation_max_tokens", 4096),
+        # RAG API security, rate limiting, and idempotency
+        ("RETRIEVAL_API_KEY", "ret-secret-123", "retrieval_api_key", "ret-secret-123"),
+        ("ESTIMATE_API_KEY", "est-secret-456", "estimate_api_key", "est-secret-456"),
+        ("RETRIEVAL_RATE_LIMIT_PER_MINUTE", "240", "retrieval_rate_limit_per_minute", 240),
+        ("ESTIMATE_RATE_LIMIT_PER_MINUTE", "25", "estimate_rate_limit_per_minute", 25),
+        ("IDEMPOTENCY_TTL_SECONDS", "3600", "idempotency_ttl_seconds", 3600),
     ],
     ids=[
         "enable_exact_cache_false",
@@ -327,6 +349,11 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         "rag_context_use_u_pattern_false",
         "rag_generation_model",
         "rag_output_generation_max_tokens",
+        "retrieval_api_key",
+        "estimate_api_key",
+        "retrieval_rate_limit_per_minute",
+        "estimate_rate_limit_per_minute",
+        "idempotency_ttl_seconds",
     ],
 )
 def test_settings_environment_variable_overrides(

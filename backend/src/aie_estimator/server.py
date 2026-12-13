@@ -1,11 +1,13 @@
 # src/aie_estimator/server.py
 
 # --- Python Standard Library ---
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Final
+from uuid import uuid4
 
 # --- Third Party Libraries ---
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,9 +29,12 @@ from aie_estimator.api import (
     estimations_router,
     health_router,
     ingestion_router,
+    rag_estimate_router,
+    retrieval_router,
     search_router,
     sessions_router,
 )
+from aie_estimator.api.rag.rate_limiting import RateLimitExceededError, rate_limit_exceeded_handler
 from aie_estimator.generation.cag import get_exact_cache, get_semantic_cache
 from aie_estimator.domain.exceptions import LLMProviderError
 from aie_estimator.generation.conversation.store import SessionNotFoundError
@@ -65,9 +70,13 @@ class Server:
             lifespan=self.lifespan,
         )
 
+        # Starlette wraps middlewares in reverse registration order (LIFO: Last-In, First-Out):
+        # registering request_id_middleware after CORS (Cross-Origin Resource Sharing) makes it
+        # outermost so every response, including CORS preflight replies and error responses, gets X-Request-ID.
         self._register_routers(app)
         self._register_exception_handlers(app)
         self._register_cors_middleware(app)
+        self._register_request_id_middleware(app)
         self._setup_openapi(app)
         instrument_fastapi_app(app, self.settings)
 
@@ -103,6 +112,21 @@ class Server:
 
         app.openapi = custom_openapi
 
+    @staticmethod
+    async def _close_state_client(app: FastAPI, attr_name: str, config_attr_name: str) -> None:
+        """
+        Close an optional app-state resource when initialized and clear its state slots.
+
+        :param app: FastAPI application instance holding ``app.state``.
+        :param attr_name: State attribute name storing the resource instance.
+        :param config_attr_name: State attribute name storing the cached configuration key.
+        """
+        resource = getattr(app.state, attr_name, None)
+        if resource is not None:
+            await resource.close()
+        setattr(app.state, attr_name, None)
+        setattr(app.state, config_attr_name, None)
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         """
@@ -112,6 +136,10 @@ class Server:
         :return: Asynchronous context manager managing application lifespan.
         """
         app.state.db_pool = None
+        app.state.rate_limiter = None
+        app.state.rate_limiter_config = None
+        app.state.idempotency_store = None
+        app.state.idempotency_store_config = None
         tracer_provider = None
         try:
             # Initialize OpenTelemetry TracerProvider
@@ -157,6 +185,8 @@ class Server:
                 if semantic_cache:
                     await semantic_cache.close()
                     self.log.info("cache_closed cache=semantic")
+            await self._close_state_client(app, "rate_limiter", "rate_limiter_config")
+            await self._close_state_client(app, "idempotency_store", "idempotency_store_config")
             if tracer_provider is not None:
                 tracer_provider.shutdown()
             self.log.info("api_shutdown_completed")
@@ -173,6 +203,8 @@ class Server:
         app.include_router(ingestion_router.router)
         app.include_router(embeddings_router.router)
         app.include_router(search_router.router)
+        app.include_router(retrieval_router.router)
+        app.include_router(rag_estimate_router.router)
 
         # Root endpoint
         @app.get("/", tags=["Root"])
@@ -193,6 +225,8 @@ class Server:
 
         :param app: FastAPI application instance to register exception handlers on.
         """
+
+        app.add_exception_handler(RateLimitExceededError, rate_limit_exceeded_handler)  # type: ignore[arg-type]
 
         @app.exception_handler(InputGuardrailViolation)
         async def input_guardrail_exception_handler(request: Request, e: InputGuardrailViolation) -> JSONResponse:
@@ -350,15 +384,22 @@ class Server:
 
             :return: JSONResponse with HTTP 500 status code.
             """
-            self.log.exception("unhandled_server_exception", error=repr(e), exc_info=e)
+            request_id = getattr(request.state, "request_id", None)
+            log_kwargs: dict[str, Any] = {"error": repr(e), "exc_info": e}
+            headers: dict[str, str] | None = None
+            if isinstance(request_id, str) and request_id:
+                log_kwargs["request_id"] = request_id
+                headers = {"X-Request-ID": request_id}
+            self.log.exception("unhandled_server_exception", **log_kwargs)
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={"detail": "Unexpected server error"},
+                headers=headers,
             )
 
     def _register_cors_middleware(self, app: FastAPI) -> None:
         """
-        Register CORS middleware with specific origins, methods, and headers.
+        Register CORS (Cross-Origin Resource Sharing) middleware with specific origins, methods, and headers.
 
         :param app: FastAPI application instance to attach middleware to.
         """
@@ -369,13 +410,49 @@ class Server:
 
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=origins,
-            allow_credentials=True,
-            allow_methods=["*"],  # Allow all methods
-            allow_headers=["*"],  # Allow all headers
+            allow_origins=origins,  # Only allow browser requests from local dev origins
+            allow_credentials=True,  # Permit cookies and auth headers in cross-origin requests
+            allow_methods=["*"],  # Allow all HTTP methods (GET, POST, OPTIONS, etc.)
+            allow_headers=["*"],  # Allow all client request headers (e.g., X-API-Key, X-Request-ID)
+            expose_headers=["X-Request-ID", "Retry-After"],  # Let browser JS read these response headers
         )
 
         self.log.info("cors_middleware_registered")
+
+    def _register_request_id_middleware(self, app: FastAPI) -> None:
+        """
+        Register HTTP middleware that correlates every request with ``X-Request-ID``.
+
+        Reads a caller-supplied ``X-Request-ID`` or generates a UUIDv4 fallback, binds
+        ``request_id`` into ``structlog.contextvars`` inside a ``try ... finally`` block
+        so context never leaks across requests, and echoes ``X-Request-ID`` on responses.
+
+        :param app: FastAPI application instance to attach middleware to.
+        """
+
+        @app.middleware("http")
+        async def request_id_middleware(
+            request: Request,
+            call_next: Callable[[Request], Awaitable[Response]],
+        ) -> Response:
+            """
+            Bind ``request_id`` for the active request and echo ``X-Request-ID`` on exit.
+
+            :param request: Incoming HTTP request.
+            :param call_next: Downstream ASGI (Asynchronous Server Gateway Interface) request handler.
+
+            :return: HTTP response carrying the ``X-Request-ID`` header.
+            """
+            raw_header = request.headers.get("X-Request-ID", "").strip()
+            request_id = raw_header or str(uuid4())
+            request.state.request_id = request_id
+            structlog.contextvars.bind_contextvars(request_id=request_id)
+            try:
+                response = await call_next(request)
+            finally:
+                structlog.contextvars.unbind_contextvars("request_id")
+            response.headers["X-Request-ID"] = request_id
+            return response
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

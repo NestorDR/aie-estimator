@@ -314,10 +314,10 @@ def test_select_diverse_matches_soft_cap_and_round_robin_backfill(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("bad_queries", [[], ["   "], ["valid query", "\t\n"]], ids=["empty", "single_blank", "contains_blank"])
-async def test_search_multi_rejects_empty_or_blank_queries(bad_queries: list[str]) -> None:
+async def test_search_by_queries_rejects_empty_or_blank_queries(bad_queries: list[str]) -> None:
     """
     GIVEN an empty queries list or a list containing a whitespace-only query
-    WHEN SemanticRetriever.search_multi is awaited
+    WHEN SemanticRetriever.search_by_queries is awaited
     THEN ValueError is raised before calling the embedder or repository.
 
     :param bad_queries: Invalid queries list.
@@ -326,7 +326,7 @@ async def test_search_multi_rejects_empty_or_blank_queries(bad_queries: list[str
     retriever = SemanticRetriever(repository=repository, embedder=embedder)
 
     with pytest.raises(ValueError, match=r"non-empty list"):
-        await retriever.search_multi(bad_queries, k=5)
+        await retriever.search_by_queries(bad_queries, k=5)
 
     embedder.embed_one.assert_not_called()
     embedder.embed_many.assert_not_called()
@@ -334,26 +334,26 @@ async def test_search_multi_rejects_empty_or_blank_queries(bad_queries: list[str
 
 
 @pytest.mark.anyio
-async def test_search_multi_raises_when_embedder_is_none() -> None:
+async def test_search_by_queries_raises_when_embedder_is_none() -> None:
     """
     GIVEN a SemanticRetriever initialized with embedder=None
-    WHEN SemanticRetriever.search_multi is awaited
+    WHEN SemanticRetriever.search_by_queries is awaited
     THEN RetrieverUnavailableError is raised without querying the repository.
     """
     _, repository = _make_retriever_doubles()
     retriever = SemanticRetriever(repository=repository, embedder=None)
 
     with pytest.raises(RetrieverUnavailableError, match=r"not available"):
-        await retriever.search_multi(["OAuth2", "Stripe billing"], k=5)
+        await retriever.search_by_queries(["OAuth2", "Stripe billing"], k=5)
 
     repository.search_by_cosine_distance.assert_not_called()
 
 
 @pytest.mark.anyio
-async def test_search_multi_single_query_delegates_without_embed_many() -> None:
+async def test_search_by_queries_single_query_delegates_without_embed_many() -> None:
     """
     GIVEN a single-element queries list
-    WHEN SemanticRetriever.search_multi is awaited
+    WHEN SemanticRetriever.search_by_queries is awaited
     THEN it delegates to single-query search using embed_one without calling embed_many.
     """
     query_vec = [0.4] * EMBEDDING_DIMENSIONS
@@ -363,7 +363,7 @@ async def test_search_multi_single_query_delegates_without_embed_many() -> None:
     )
     retriever = SemanticRetriever(repository=repository, embedder=embedder)
 
-    response = await retriever.search_multi(["OAuth2 gateway"], k=3)
+    response = await retriever.search_by_queries(["OAuth2 gateway"], k=3)
 
     embedder.embed_one.assert_awaited_once_with("OAuth2 gateway")
     embedder.embed_many.assert_not_called()
@@ -372,10 +372,10 @@ async def test_search_multi_single_query_delegates_without_embed_many() -> None:
 
 
 @pytest.mark.anyio
-async def test_search_multi_vector_batches_dedups_best_distance_and_enforces_budget_cap() -> None:
+async def test_search_by_queries_vector_batches_dedups_best_distance_and_enforces_budget_cap() -> None:
     """
     GIVEN 3 sub-queries returning overlapping chunk IDs and >max_chunks_per_budget hits from doc 1
-    WHEN SemanticRetriever.search_multi runs in vector mode
+    WHEN SemanticRetriever.search_by_queries runs in vector mode
     THEN embed_many is called once, overlapping chunk_id keeps lowest distance, and the per-budget cap applies once across the combined list.
     """
     vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS, [0.3] * EMBEDDING_DIMENSIONS]
@@ -391,7 +391,7 @@ async def test_search_multi_vector_batches_dedups_best_distance_and_enforces_bud
     filters = SearchFilters(client_sectors=["ecommerce"])
     retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_budget=2)
 
-    response = await retriever.search_multi(
+    response = await retriever.search_by_queries(
         ["OAuth2", "Stripe checkout", "order tracking"],
         k=4,
         mode="vector",
@@ -408,10 +408,10 @@ async def test_search_multi_vector_batches_dedups_best_distance_and_enforces_bud
 
 
 @pytest.mark.anyio
-async def test_search_multi_hybrid_dedups_by_highest_score_then_distance_and_chunk_id() -> None:
+async def test_search_by_queries_hybrid_dedups_by_highest_score_then_distance_and_chunk_id() -> None:
     """
     GIVEN overlapping chunk IDs in hybrid mode with identical RRF scores and nullable distances
-    WHEN SemanticRetriever.search_multi runs in hybrid mode
+    WHEN SemanticRetriever.search_by_queries runs in hybrid mode
     THEN highest score wins, ties break by lowest non-null distance then chunk_id, and low_confidence=True when empty.
     """
     vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
@@ -431,7 +431,7 @@ async def test_search_multi_hybrid_dedups_by_highest_score_then_distance_and_chu
     )
     retriever = SemanticRetriever(repository=repository, embedder=embedder)
 
-    response = await retriever.search_multi(["HL7 FHIR", "patient records"], k=3, mode="hybrid")
+    response = await retriever.search_by_queries(["HL7 FHIR", "patient records"], k=3, mode="hybrid")
 
     assert [r.chunk_id for r in response.results] == [30, 31, 32]
     assert response.results[0].score == pytest.approx(0.030)
@@ -439,6 +439,6 @@ async def test_search_multi_hybrid_dedups_by_highest_score_then_distance_and_chu
 
     # Empty hybrid results trigger low_confidence=True.
     repository.search_hybrid = AsyncMock(side_effect=[[], []])
-    empty_response = await retriever.search_multi(["unknown one", "unknown two"], k=3, mode="hybrid")
+    empty_response = await retriever.search_by_queries(["unknown one", "unknown two"], k=3, mode="hybrid")
     assert empty_response.results == []
     assert empty_response.low_confidence is True

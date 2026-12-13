@@ -4,7 +4,7 @@
 # --- Python Standard Library ---
 from collections.abc import Generator
 from typing import Any, Final
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 # --- Third Party Libraries ---
 from fastapi.testclient import TestClient
@@ -15,7 +15,7 @@ import pytest
 from structlog.testing import capture_logs
 
 # --- App modules ---
-from aie_estimator.api import search_router
+from aie_estimator.api.rag import search_execution
 from aie_estimator.dependencies import (
     get_embedder,
     get_semantic_retriever,
@@ -24,54 +24,15 @@ from aie_estimator.dependencies import (
 from aie_estimator.foundation.persistence.repositories.vector_store import (
     EMBEDDING_DIMENSIONS,
     ChunkMatch,
-    VectorStoreRepository,
 )
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
+from tests.conftest import make_mock_tracer, make_search_doubles, span_attrs
 
 _URL: Final[str] = "/api/v1/search"
 _REQUEST: Final[httpx.Request] = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
-
-
-def _make_search_doubles(
-    *,
-    matches: list[ChunkMatch] | None = None,
-    embed_error: Exception | None = None,
-    search_error: Exception | None = None,
-) -> tuple[MagicMock, MagicMock]:
-    """Build mocked embedder and vector repository collaborators for router tests."""
-    resolved_matches = [] if matches is None else matches
-    embedder = MagicMock()
-    embedder.embed_one = AsyncMock(
-        return_value=[0.1] * EMBEDDING_DIMENSIONS,
-        side_effect=embed_error,
-    )
-    repository = MagicMock(spec=VectorStoreRepository)
-    repository.search_by_cosine_distance = AsyncMock(
-        return_value=resolved_matches,
-        side_effect=search_error,
-    )
-    repository.search_hybrid = AsyncMock(
-        return_value=resolved_matches,
-        side_effect=search_error,
-    )
-    return embedder, repository
-
-
-def _make_mock_tracer() -> tuple[MagicMock, MagicMock]:
-    """Build mocked OTel tracer/span pair for verifying ``rag.search`` attributes."""
-    mock_span = MagicMock()
-    mock_tracer = MagicMock()
-    mock_tracer.start_as_current_span.return_value.__enter__.return_value = mock_span
-    mock_tracer.start_as_current_span.return_value.__exit__.return_value = False
-    return mock_tracer, mock_span
-
-
-def _span_attrs(mock_span: MagicMock) -> dict[str, Any]:
-    """Extract recorded ``span.set_attribute(key, value)`` pairs as a dictionary."""
-    return {call.args[0]: call.args[1] for call in mock_span.set_attribute.call_args_list}
 
 
 def _build_client(
@@ -98,7 +59,7 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 200 returns ranked results and telemetry excludes raw query text, vectors, and chunk content.
     """
-    embedder, repository = _make_search_doubles(
+    embedder, repository = make_search_doubles(
         matches=[
             ChunkMatch(
                 id=42,
@@ -156,7 +117,7 @@ def test_search_empty_corpus_returns_200_with_empty_results() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 200 returns results: [].
     """
-    embedder, repository = _make_search_doubles()
+    embedder, repository = make_search_doubles()
 
     for client in _build_client(embedder=embedder, repository=repository):
         response = client.post(_URL, json={"query": "empty corpus check"})
@@ -197,7 +158,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
     :param expected_filter_fields: Expected sorted active filter field names.
     :param expected_iterative_scan: Expected effective iterative_scan mode recorded on the span.
     """
-    embedder, repository = _make_search_doubles()
+    embedder, repository = make_search_doubles()
     retriever = SemanticRetriever(
         repository=repository,
         embedder=embedder,
@@ -205,9 +166,9 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         ef_search=100,
     )
 
-    mock_tracer, mock_span = _make_mock_tracer()
+    mock_tracer, mock_span = make_mock_tracer()
 
-    with patch.object(search_router, "_TRACER", mock_tracer):
+    with patch.object(search_execution, "_TRACER", mock_tracer):
         for client in _build_client(retriever=retriever):
             with capture_logs() as logs:
                 response = client.post(
@@ -231,18 +192,18 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         ef_search=100,
     )
 
-    span_attrs = _span_attrs(mock_span)
-    assert span_attrs["search.mode"] == "vector"
-    assert span_attrs["search.ef_search"] == 100
-    assert span_attrs["search.has_filters"] is expected_has_filters
-    assert span_attrs["search.filter_count"] == len(expected_filter_fields)
-    assert span_attrs["search.filter_fields"] == expected_filter_fields
-    assert span_attrs["search.iterative_scan"] == expected_iterative_scan
-    assert span_attrs["search.low_confidence"] is True
-    assert isinstance(span_attrs["search.embedding_time_ms"], int)
-    assert isinstance(span_attrs["search.db_time_ms"], int)
-    assert "finance" not in str(span_attrs)
-    assert "Python" not in str(span_attrs)
+    recorded_attrs = span_attrs(mock_span)
+    assert recorded_attrs["search.mode"] == "vector"
+    assert recorded_attrs["search.ef_search"] == 100
+    assert recorded_attrs["search.has_filters"] is expected_has_filters
+    assert recorded_attrs["search.filter_count"] == len(expected_filter_fields)
+    assert recorded_attrs["search.filter_fields"] == expected_filter_fields
+    assert recorded_attrs["search.iterative_scan"] == expected_iterative_scan
+    assert recorded_attrs["search.low_confidence"] is True
+    assert isinstance(recorded_attrs["search.embedding_time_ms"], int)
+    assert isinstance(recorded_attrs["search.db_time_ms"], int)
+    assert "finance" not in str(recorded_attrs)
+    assert "Python" not in str(recorded_attrs)
 
     started_log = next(entry for entry in logs if entry["event"] == "search_query_started")
     assert started_log["mode"] == "vector"
@@ -310,7 +271,7 @@ def test_search_rejects_invalid_payload_with_422(payload: dict[str, Any]) -> Non
 
     :param payload: Invalid JSON request body.
     """
-    embedder, repository = _make_search_doubles()
+    embedder, repository = make_search_doubles()
 
     for client in _build_client(embedder=embedder, repository=repository):
         response = client.post(_URL, json=payload)
@@ -327,7 +288,7 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
     WHEN the request succeeds
     THEN search_hybrid runs, HTTP 200 returns mode='hybrid' with score and nullable distance, and telemetry records mode.
     """
-    embedder, repository = _make_search_doubles(
+    embedder, repository = make_search_doubles(
         matches=[
             ChunkMatch(
                 id=77,
@@ -343,9 +304,9 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
         ],
     )
 
-    mock_tracer, mock_span = _make_mock_tracer()
+    mock_tracer, mock_span = make_mock_tracer()
 
-    with patch.object(search_router, "_TRACER", mock_tracer):
+    with patch.object(search_execution, "_TRACER", mock_tracer):
         for client in _build_client(embedder=embedder, repository=repository):
             with capture_logs() as logs:
                 response = client.post(_URL, json={"query": "HL7 FHIR R4", "k": 3, "mode": "hybrid"})
@@ -369,10 +330,10 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
         ef_search=40,
     )
 
-    span_attrs = _span_attrs(mock_span)
-    assert span_attrs["search.mode"] == "hybrid"
-    assert span_attrs["search.ef_search"] == 40
-    assert span_attrs["search.low_confidence"] is False
+    recorded_attrs = span_attrs(mock_span)
+    assert recorded_attrs["search.mode"] == "hybrid"
+    assert recorded_attrs["search.ef_search"] == 40
+    assert recorded_attrs["search.low_confidence"] is False
     assert next(e for e in logs if e["event"] == "search_query_started")["mode"] == "hybrid"
     completed_log = next(e for e in logs if e["event"] == "search_query_completed")
     assert completed_log["mode"] == "hybrid"
@@ -408,7 +369,7 @@ def test_search_returns_503_when_embedder_is_none() -> None:
     WHEN POST /api/v1/search is called
     THEN HTTP 503 is returned with a generic message.
     """
-    _, repository = _make_search_doubles()
+    _, repository = make_search_doubles()
     for client in _build_client(embedder=None, repository=repository):
         with capture_logs() as logs:
             response = client.post(_URL, json={"query": "OAuth2", "mode": "hybrid"})
@@ -453,7 +414,7 @@ def test_search_maps_upstream_and_db_errors_to_sanitized_responses(
     :param exc: Simulated exception.
     :param expected_status: Expected sanitized HTTP status code.
     """
-    embedder, repository = _make_search_doubles(
+    embedder, repository = make_search_doubles(
         embed_error=None if isinstance(exc, psycopg.Error) else exc,
         search_error=exc if isinstance(exc, psycopg.Error) else None,
     )

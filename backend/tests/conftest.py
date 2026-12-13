@@ -23,6 +23,11 @@ from aie_estimator.dependencies import (
     get_session_store,
 )
 from aie_estimator.foundation.guardrails.input import get_moderation_client
+from aie_estimator.foundation.persistence.repositories.vector_store import (
+    EMBEDDING_DIMENSIONS,
+    ChunkMatch,
+    VectorStoreRepository,
+)
 from aie_estimator.model_catalog import get_model_catalog
 from aie_estimator.server import create_app
 from aie_estimator.generation.cag import get_exact_cache, get_semantic_cache
@@ -246,6 +251,63 @@ def make_estimation_result() -> Callable[..., dict[str, Any]]:
         }
 
     return _factory
+
+
+def make_search_doubles(
+    *,
+    matches: list[ChunkMatch] | None = None,
+    embed_error: Exception | None = None,
+    search_error: Exception | None = None,
+) -> tuple[MagicMock, MagicMock]:
+    """
+    Build mocked embedder and vector repository collaborators for search router tests.
+
+    :param matches: Optional ``ChunkMatch`` items returned by repository search methods.
+    :param embed_error: Optional exception raised by ``embed_one``.
+    :param search_error: Optional exception raised by repository search methods.
+
+    :return: Tuple of mocked ``(embedder, repository)``.
+    """
+    resolved_matches = [] if matches is None else matches
+    embedder = MagicMock()
+    embedder.embed_one = AsyncMock(
+        return_value=[0.1] * EMBEDDING_DIMENSIONS,
+        side_effect=embed_error,
+    )
+    repository = MagicMock(spec=VectorStoreRepository)
+    repository.search_by_cosine_distance = AsyncMock(
+        return_value=resolved_matches,
+        side_effect=search_error,
+    )
+    repository.search_hybrid = AsyncMock(
+        return_value=resolved_matches,
+        side_effect=search_error,
+    )
+    return embedder, repository
+
+
+def make_mock_tracer() -> tuple[MagicMock, MagicMock]:
+    """
+    Build a mocked OTel (OpenTelemetry) tracer and span pair for inspecting span attributes.
+
+    :return: Tuple of ``(mock_tracer, mock_span)``.
+    """
+    mock_span = MagicMock()
+    mock_tracer = MagicMock()
+    mock_tracer.start_as_current_span.return_value.__enter__.return_value = mock_span
+    mock_tracer.start_as_current_span.return_value.__exit__.return_value = False
+    return mock_tracer, mock_span
+
+
+def span_attrs(mock_span: MagicMock) -> dict[str, Any]:
+    """
+    Extract recorded ``span.set_attribute(key, value)`` calls into a plain dictionary.
+
+    :param mock_span: Mocked OpenTelemetry span instance.
+
+    :return: Mapping of attribute keys to recorded values.
+    """
+    return {call.args[0]: call.args[1] for call in mock_span.set_attribute.call_args_list}
 
 
 def build_pdf_bytes(text: str | None = None) -> bytes:

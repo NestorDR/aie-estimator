@@ -308,7 +308,7 @@ class SemanticRetriever:
             finished_at=finished_at,
         )
 
-    async def search_multi(
+    async def search_by_queries(
         self,
         queries: list[str],
         *,

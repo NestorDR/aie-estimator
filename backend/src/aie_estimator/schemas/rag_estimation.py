@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 # --- App modules ---
-from aie_estimator.schemas.search import SearchResult
+from aie_estimator.schemas.search import DEFAULT_SEARCH_K, SearchMode, SearchResult
 
 
 class SourceCitation(BaseModel):
@@ -128,4 +128,40 @@ class AssembleResult(BaseModel):
     token_count: int = Field(
         ge=0,
         description="BPE (Byte Pair Encoding) token count of the assembled context block.",
+    )
+
+
+class EstimateFromTranscriptRequest(BaseModel):
+    """Request payload for generating a grounded effort estimate from a client transcript."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    # str_strip_whitespace=True runs before min_length=1, so blank transcripts fail at the boundary with HTTP 422.
+    transcript: str = Field(
+        min_length=1,
+        description="Raw client meeting transcript or project requirements text.",
+    )
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._-]+$",
+        description=(
+            "Optional caller-supplied key to safely replay identical estimation requests "
+            "(1-128 characters using ASCII letters, digits, '.', '_', or '-')."
+        ),
+    )
+
+    # In general, the following properties should be a design decision. However, they are provided as optional parameters
+    # to allow for analytical flexibility within the RAG pipeline during this learning project.
+    # TODO: Once the RAG pipeline has matured, these input parameters should be removed from the request payload.
+    k: int = Field(
+        default=DEFAULT_SEARCH_K,
+        ge=1,
+        le=20,
+        description="Maximum number of historical reference chunks to retrieve (1-20).",
+    )
+    mode: SearchMode = Field(
+        default="vector",
+        description="Retrieval strategy: 'vector' for dense similarity or 'hybrid' for semantic plus lexical rank fusion.",
     )

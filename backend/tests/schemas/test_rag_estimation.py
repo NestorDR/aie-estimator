@@ -13,6 +13,7 @@ from aie_estimator.schemas.rag_estimation import (
     AssembleResult,
     Assumption,
     Estimate,
+    EstimateFromTranscriptRequest,
     SourceCitation,
     TaskItem,
     WorkModule,
@@ -235,3 +236,68 @@ def test_assemble_result_preserves_kept_chunks_and_counts() -> None:
     assert result.kept_chunks == [chunk]
     assert result.dropped_count == 1
     assert result.token_count == 24
+
+
+def test_estimate_from_transcript_request_defaults_and_whitespace_stripping() -> None:
+    """
+    GIVEN a minimal transcript payload with surrounding whitespace
+    WHEN EstimateFromTranscriptRequest validates the payload
+    THEN defaults populate k=5 and mode='vector' with whitespace stripped.
+    """
+    request = EstimateFromTranscriptRequest.model_validate(
+        {
+            "transcript": "  Need an OAuth2 customer portal.  ",
+            "idempotency_key": "  req-abc-123  ",
+        }
+    )
+    assert request.transcript == "Need an OAuth2 customer portal."
+    assert request.idempotency_key == "req-abc-123"
+    assert request.k == 5
+    assert request.mode == "vector"
+
+
+@pytest.mark.parametrize(
+    ("payload", "match_pattern"),
+    [
+        ({"transcript": ""}, r"at least 1 character"),
+        ({"transcript": "   "}, r"at least 1 character"),
+        ({"transcript": "Valid project", "idempotency_key": ""}, r"at least 1 character"),
+        ({"transcript": "Valid project", "idempotency_key": "   "}, r"at least 1 character"),
+        ({"transcript": "Valid project", "idempotency_key": "x" * 129}, r"at most 128 characters"),
+        ({"transcript": "Valid project", "idempotency_key": "req with space"}, r"should match pattern"),
+        ({"transcript": "Valid project", "idempotency_key": "req:colon"}, r"should match pattern"),
+        ({"transcript": "Valid project", "idempotency_key": "req\nctrl"}, r"should match pattern"),
+        ({"transcript": "Valid project", "k": 0}, r"greater than or equal to 1"),
+        ({"transcript": "Valid project", "k": 21}, r"less than or equal to 20"),
+        ({"transcript": "Valid project", "mode": "keyword"}, r"Input should be"),
+        ({"transcript": "Valid project", "unknown_field": True}, r"Extra inputs are not permitted"),
+    ],
+    ids=[
+        "empty_transcript",
+        "whitespace_transcript",
+        "empty_idempotency_key",
+        "whitespace_idempotency_key",
+        "oversized_idempotency_key",
+        "space_in_idempotency_key",
+        "colon_in_idempotency_key",
+        "control_char_in_idempotency_key",
+        "k_below_min",
+        "k_above_max",
+        "unsupported_mode",
+        "extra_field",
+    ],
+)
+def test_estimate_from_transcript_request_rejects_invalid_inputs(
+    payload: dict[str, Any],
+    match_pattern: str,
+) -> None:
+    """
+    GIVEN an invalid EstimateFromTranscriptRequest payload
+    WHEN model_validate is called
+    THEN ValidationError is raised matching concise boundary keywords.
+
+    :param payload: Invalid request payload dictionary.
+    :param match_pattern: Regex matching expected Pydantic validation keywords.
+    """
+    with pytest.raises(ValidationError, match=match_pattern):
+        EstimateFromTranscriptRequest.model_validate(payload)

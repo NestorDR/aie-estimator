@@ -1,5 +1,5 @@
 # tests/generation/rag/test_rag_estimator.py
-"""Unit tests for ``RagEstimator`` 4-stage orchestration, short-circuiting, retries, and error handling."""
+"""Unit tests for ``RagEstimator`` 5-stage orchestration, short-circuiting, retries, idempotency, and error handling."""
 
 # --- Python Standard Library ---
 from typing import Any, Final
@@ -13,6 +13,7 @@ import structlog.testing
 from aie_estimator.domain.exceptions import LLMProviderError
 from aie_estimator.foundation.llm import GenerationOptions
 from aie_estimator.generation.rag.estimator import RagEstimator, RagGenerationError
+from aie_estimator.generation.rag.idempotency import IdempotencyConflictError, IdempotencyStore
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.query_reformulation import EstimationQuery, ReformulationResult
@@ -112,7 +113,7 @@ def _make_collaborators(
         results=[_make_chunk(12), _make_chunk(19, content="Checkout cart module: 40 hours.")],
     )
     retriever = MagicMock(spec=SemanticRetriever)
-    retriever.search_multi = AsyncMock(
+    retriever.search_by_queries = AsyncMock(
         return_value=search_response if search_response is not None else default_search
     )
     return reformulator, retriever
@@ -159,11 +160,11 @@ def _valid_estimate(*, sources: list[int] | None = None, top_source_ids: list[in
 
 
 @pytest.mark.anyio
-async def test_estimate_from_transcript_happy_path_runs_all_four_stages() -> None:
+async def test_estimate_from_transcript_happy_path_runs_all_five_stages() -> None:
     """
     GIVEN valid reformulation, retrieved chunks, and a valid grounded Estimate from call_llm
     WHEN RagEstimator.estimate_from_transcript is awaited
-    THEN all 4 stages execute once, Estimate is returned, and rag_estimation_completed is logged without PII.
+    THEN all 5 stages execute once, Estimate is returned, and rag_estimation_completed is logged with request_id and without PII.
     """
     reformulator, retriever = _make_collaborators()
     estimator = RagEstimator(
@@ -184,7 +185,7 @@ async def test_estimate_from_transcript_happy_path_runs_all_four_stages() -> Non
         result = await estimator.estimate_from_transcript(client_transcript, k=7, mode="hybrid")
 
     reformulator.reformulate.assert_awaited_once_with(client_transcript)
-    retriever.search_multi.assert_awaited_once_with(
+    retriever.search_by_queries.assert_awaited_once_with(
         ["OAuth2 authentication", "loyalty points engine"],
         k=7,
         mode="hybrid",
@@ -200,6 +201,7 @@ async def test_estimate_from_transcript_happy_path_runs_all_four_stages() -> Non
 
     completed = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_completed"]
     assert len(completed) == 1
+    assert completed[0]["request_id"]
     assert completed[0]["confidence"] == "medium"
     assert completed[0]["kept_chunks"] == 2
     assert completed[0]["dropped_chunks"] == 0
@@ -207,6 +209,12 @@ async def test_estimate_from_transcript_happy_path_runs_all_four_stages() -> Non
     assert completed[0]["stripped_citations"] == 0
     assert "alice@acme.test" not in str(captured_logs)
     assert "ACME" not in str(captured_logs)
+
+    stage_started = [entry["stage"] for entry in captured_logs if entry.get("event") == "rag_stage_started"]
+    stage_completed = [entry["stage"] for entry in captured_logs if entry.get("event") == "rag_stage_completed"]
+    expected_stages = ["reformulation", "retrieval", "context_assembly", "generation", "validation"]
+    assert stage_started == expected_stages
+    assert stage_completed == expected_stages
 
 
 @pytest.mark.anyio
@@ -250,7 +258,7 @@ async def test_estimate_from_transcript_short_circuits_without_calling_llm(
     WHEN RagEstimator.estimate_from_transcript is awaited
     THEN an insufficient Estimate is returned immediately with zero call_llm calls and a short-circuit log.
 
-    :param search_response: Mocked SearchResponse returned by search_multi.
+    :param search_response: Mocked SearchResponse returned by search_by_queries.
     :param max_input_context_tokens: Input context token ceiling for the estimator.
     :param expected_reason: Expected reason logged in rag_estimation_short_circuited.
     """
@@ -273,6 +281,7 @@ async def test_estimate_from_transcript_short_circuits_without_calling_llm(
 
     events = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_short_circuited"]
     assert len(events) == 1
+    assert events[0]["request_id"]
     assert events[0]["reason"] == expected_reason
 
 
@@ -440,5 +449,81 @@ async def test_estimate_from_transcript_raises_rag_generation_error_on_failure(
 
     failed = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_failed"]
     assert len(failed) == 1
+    assert failed[0]["request_id"]
     assert failed[0]["error_type"] == expected_error_type
     assert "alice@example.com" not in str(captured_logs)
+
+
+@pytest.mark.anyio
+async def test_estimate_from_transcript_idempotency_hit_and_conflict() -> None:
+    """
+    GIVEN a RagEstimator configured with an IdempotencyStore
+    WHEN estimate_from_transcript is called twice with the same key and transcript, and then with a different transcript
+    THEN the second call hits cache without calling reformulator/retriever/LLM and the third raises IdempotencyConflictError.
+    """
+    reformulator, retriever = _make_collaborators()
+    store = IdempotencyStore(redis_client=None, ttl_seconds=60)
+    estimator = RagEstimator(reformulator, retriever, idempotency_store=store)
+    expected = _valid_estimate()
+
+    with (
+        patch(_CALL_LLM_TARGET, new_callable=AsyncMock, return_value=_make_llm_response(expected)) as mock_call_llm,
+        structlog.testing.capture_logs() as captured_logs,
+    ):
+        first = await estimator.estimate_from_transcript(
+            "Need OAuth2 loyalty portal.",
+            idempotency_key="idem-happy-1",
+        )
+        second = await estimator.estimate_from_transcript(
+            "Need OAuth2 loyalty portal.",
+            idempotency_key="idem-happy-1",
+        )
+
+    assert first == expected
+    assert second == expected
+    reformulator.reformulate.assert_awaited_once()
+    retriever.search_by_queries.assert_awaited_once()
+    mock_call_llm.assert_awaited_once()
+    assert any(entry.get("event") == "rag_idempotency_hit" for entry in captured_logs)
+
+    with pytest.raises(IdempotencyConflictError, match=r"different transcript"):
+        await estimator.estimate_from_transcript(
+            "Completely different project scope.",
+            idempotency_key="idem-happy-1",
+        )
+
+
+@pytest.mark.anyio
+async def test_estimate_from_transcript_caches_short_circuited_insufficient_estimate() -> None:
+    """
+    GIVEN a RagEstimator with IdempotencyStore when retrieval returns low_confidence=True
+    WHEN estimate_from_transcript is called twice with the same idempotency_key and transcript
+    THEN the short-circuited insufficient Estimate is cached and returned on retry without re-querying.
+    """
+    low_confidence_search = SearchResponse(
+        query="OAuth2",
+        k=5,
+        mode="vector",
+        search_time_ms=10,
+        low_confidence=True,
+        results=[],
+    )
+    reformulator, retriever = _make_collaborators(search_response=low_confidence_search)
+    store = IdempotencyStore(redis_client=None, ttl_seconds=60)
+    estimator = RagEstimator(reformulator, retriever, idempotency_store=store)
+
+    with patch(_CALL_LLM_TARGET, new_callable=AsyncMock) as mock_call_llm:
+        first = await estimator.estimate_from_transcript(
+            "Custom quantum project.",
+            idempotency_key="idem-short-1",
+        )
+        second = await estimator.estimate_from_transcript(
+            "Custom quantum project.",
+            idempotency_key="idem-short-1",
+        )
+
+    assert first.confidence == "insufficient"
+    assert second == first
+    reformulator.reformulate.assert_awaited_once()
+    retriever.search_by_queries.assert_awaited_once()
+    mock_call_llm.assert_not_called()

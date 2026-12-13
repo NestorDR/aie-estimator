@@ -1,27 +1,67 @@
 # tests/dependencies/test_rag_dependencies.py
-"""Unit tests for RAG embedder and chunker registry dependency factories."""
+"""
+Unit tests for RAG DI (Dependency Injection) factories in ``rag_dependencies.py``.
+
+Covers ``get_chunker_registry``, ``get_rag_ingestor``, ``get_semantic_retriever``,
+``get_rag_estimator``, ``get_rate_limiter``, ``get_idempotency_store``,
+``require_retrieval_rate_limit``, and ``require_estimate_rate_limit``.
+"""
 
 # --- Python Standard Library ---
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 # --- Third Party Libraries ---
 from anthropic import AsyncAnthropic
+from fastapi import FastAPI, Request
 import pytest
 
 # --- App modules ---
+from aie_estimator.api.rag.rate_limiting import RateLimiter
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry,
+    get_idempotency_store,
     get_rag_estimator,
     get_rag_ingestor,
+    get_rate_limiter,
     get_semantic_retriever,
+    require_estimate_rate_limit,
+    require_retrieval_rate_limit,
 )
 from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.estimator import RagEstimator
+from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.settings import Environment, Settings
+
+
+def _make_request_with_app(
+    *,
+    api_key: str | None = None,
+    app: FastAPI | None = None,
+) -> Request:
+    """
+    Build a minimal Starlette ``Request`` attached to a FastAPI ``app.state`` container.
+
+    :param api_key: Optional ``X-API-Key`` header value.
+    :param app: Optional existing ``FastAPI`` application whose state should be shared.
+
+    :return: Configured ``Request`` instance.
+    """
+    headers = [(b"x-api-key", api_key.encode("utf-8"))] if api_key is not None else []
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/retrieval/search",
+            "headers": headers,
+            "client": ("127.0.0.1", 8080),
+            "query_string": b"",
+            "app": app if app is not None else FastAPI(),
+        }
+    )
 
 
 @pytest.mark.parametrize(
@@ -107,11 +147,12 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
 
 def test_get_rag_estimator_returns_none_without_reformulator_and_wires_settings() -> None:
     """
-    GIVEN an optional QueryReformulator, SemanticRetriever, and Settings
+    GIVEN an optional QueryReformulator, SemanticRetriever, Settings, and IdempotencyStore
     WHEN get_rag_estimator is invoked
-    THEN it returns None when reformulator is None and wires Settings bounds into RagEstimator otherwise.
+    THEN it returns None when reformulator is None and wires Settings bounds and IdempotencyStore otherwise.
     """
     retriever = MagicMock(spec=SemanticRetriever)
+    idempotency_store = MagicMock(spec=IdempotencyStore)
     settings = Settings(
         app_env=Environment.TEST,
         rag_generation_model="reasoner-deep",
@@ -120,13 +161,94 @@ def test_get_rag_estimator_returns_none_without_reformulator_and_wires_settings(
         rag_context_use_u_pattern=False,
     )
 
-    assert get_rag_estimator(reformulator=None, retriever=retriever, settings=settings) is None
+    assert (
+        get_rag_estimator(
+            reformulator=None,
+            retriever=retriever,
+            settings=settings,
+            idempotency_store=idempotency_store,
+        )
+        is None
+    )
 
     reformulator = MagicMock(spec=QueryReformulator)
-    estimator = get_rag_estimator(reformulator=reformulator, retriever=retriever, settings=settings)
+    estimator = get_rag_estimator(
+        reformulator=reformulator,
+        retriever=retriever,
+        settings=settings,
+        idempotency_store=idempotency_store,
+    )
 
     assert isinstance(estimator, RagEstimator)
     assert estimator.model == "reasoner-deep"
     assert estimator.max_output_generation_tokens == 4096
     assert estimator.max_input_context_tokens == 2048
     assert estimator.use_u_pattern is False
+
+
+@pytest.mark.anyio
+async def test_rag_security_app_state_singletons_cache_and_rebuild_on_config_change() -> None:
+    """
+    GIVEN Settings with Redis host, port, and idempotency TTL
+    WHEN get_rate_limiter and get_idempotency_store run against the same FastAPI app.state
+    THEN matching settings reuse cached instances, config changes rebuild them, and separate apps stay isolated.
+    """
+    app_one = FastAPI()
+    request_one = _make_request_with_app(app=app_one)
+    settings = Settings(
+        app_env=Environment.TEST,
+        redis_host="redis.test",
+        redis_port=6380,
+        idempotency_ttl_seconds=3600,
+    )
+
+    limiter_a = get_rate_limiter(request=request_one, settings=settings)
+    limiter_b = get_rate_limiter(request=request_one, settings=settings)
+    assert limiter_a is limiter_b
+    assert isinstance(limiter_a, RateLimiter)
+    assert app_one.state.rate_limiter is limiter_a
+
+    store_a = get_idempotency_store(request=request_one, settings=settings)
+    store_b = get_idempotency_store(request=request_one, settings=settings)
+    assert store_a is store_b
+    assert isinstance(store_a, IdempotencyStore)
+    assert store_a.ttl_seconds == 3600
+    assert app_one.state.idempotency_store is store_a
+
+    # Changing Redis port rebuilds singletons cleanly, and a separate FastAPI app gets isolated instances.
+    updated_settings = Settings(
+        app_env=Environment.TEST,
+        redis_host="redis.test",
+        redis_port=6381,
+        idempotency_ttl_seconds=7200,
+    )
+    assert get_rate_limiter(request=request_one, settings=updated_settings) is not limiter_a
+    assert get_idempotency_store(request=request_one, settings=updated_settings) is not store_a
+
+    request_two = _make_request_with_app(app=FastAPI())
+    assert get_rate_limiter(request=request_two, settings=settings) is not limiter_a
+    await limiter_a.close()
+    await store_a.close()
+
+
+@pytest.mark.anyio
+async def test_rate_limit_dependencies_forward_scope_identifier_and_limit() -> None:
+    """
+    GIVEN incoming Requests with X-API-Key and custom rate limits in Settings
+    WHEN require_retrieval_rate_limit and require_estimate_rate_limit run
+    THEN RateLimiter.check is awaited with the matching scope, API key identifier, and configured ceiling.
+    """
+    limiter = MagicMock(spec=RateLimiter)
+    limiter.check = AsyncMock(return_value=None)
+    settings = Settings(
+        app_env=Environment.TEST,
+        retrieval_rate_limit_per_minute=75,
+        estimate_rate_limit_per_minute=15,
+    )
+    request = _make_request_with_app(api_key="caller-key-1")
+
+    await require_retrieval_rate_limit(request=request, limiter=limiter, settings=settings)
+    limiter.check.assert_awaited_with(scope="retrieval", identifier="caller-key-1", limit=75)
+
+    await require_estimate_rate_limit(request=request, limiter=limiter, settings=settings)
+    limiter.check.assert_awaited_with(scope="estimate", identifier="caller-key-1", limit=15)
