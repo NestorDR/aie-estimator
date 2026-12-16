@@ -8,6 +8,7 @@ Covers ``get_chunker_registry``, ``get_rag_ingestor``, ``get_semantic_retriever`
 """
 
 # --- Python Standard Library ---
+import sys
 from unittest.mock import AsyncMock, MagicMock
 
 # --- Third Party Libraries ---
@@ -23,6 +24,7 @@ from aie_estimator.dependencies.rag_dependencies import (
     get_rag_estimator,
     get_rag_ingestor,
     get_rate_limiter,
+    get_reranker,
     get_semantic_retriever,
     require_estimate_rate_limit,
     require_retrieval_rate_limit,
@@ -33,6 +35,7 @@ from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
+from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.settings import Environment, Settings
 
@@ -122,27 +125,72 @@ def test_get_rag_ingestor_constructs_ingestor() -> None:
 
 def test_get_semantic_retriever_constructs_retriever() -> None:
     """
-    GIVEN a VectorStoreRepository, optional OpenAIEmbedder, and Settings
+    GIVEN a VectorStoreRepository, optional OpenAIEmbedder, CrossEncoderReranker, and Settings
     WHEN get_semantic_retriever is invoked
-    THEN a configured SemanticRetriever instance is returned with HNSW and retrieval discipline settings wired.
+    THEN a configured SemanticRetriever instance is returned with HNSW, discipline, RRF, and reranker settings wired.
     """
     repository = MagicMock(spec=VectorStoreRepository)
     embedder = MagicMock(spec=OpenAIEmbedder)
+    reranker = CrossEncoderReranker(model_name="cross-encoder/test-model")
     settings = Settings(
         app_env=Environment.TEST,
         hnsw_iterative_scan="relaxed_order",
         hnsw_ef_search=80,
         retrieval_distance_threshold=0.45,
         retrieval_max_chunks_per_budget=3,
+        retrieval_recall_top_k=75,
+        retrieval_rrf_k=30,
+        reranker_enabled=True,
     )
 
-    retriever = get_semantic_retriever(repository=repository, embedder=embedder, settings=settings)
+    retriever = get_semantic_retriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=reranker,
+        settings=settings,
+    )
 
     assert isinstance(retriever, SemanticRetriever)
     assert retriever.iterative_scan == "relaxed_order"
     assert retriever.ef_search == 80
     assert retriever.distance_threshold == 0.45
     assert retriever.max_chunks_per_budget == 3
+    assert retriever.recall_top_k == 75
+    assert retriever.rrf_k == 30
+    assert retriever.reranker_enabled is True
+    assert retriever._reranker is reranker
+
+
+def test_get_reranker_caches_on_app_state_and_rebuilds_on_model_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN Settings with reranker_model and an unimportable sentence_transformers sentinel
+    WHEN get_reranker runs on the same and different FastAPI app.state instances
+    THEN matching models reuse the singleton, model changes rebuild it, and weights are not loaded lazily.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # type: ignore[arg-type]
+    app_one = FastAPI()
+    request_one = _make_request_with_app(app=app_one)
+    settings = Settings(app_env=Environment.TEST, reranker_model="cross-encoder/model-a")
+
+    reranker_a = get_reranker(request=request_one, settings=settings)
+    reranker_b = get_reranker(request=request_one, settings=settings)
+    assert isinstance(reranker_a, CrossEncoderReranker)
+    assert reranker_a is reranker_b
+    assert reranker_a.model_name == "cross-encoder/model-a"
+    assert app_one.state.reranker is reranker_a
+
+    updated_settings = Settings(app_env=Environment.TEST, reranker_model="cross-encoder/model-b")
+    reranker_c = get_reranker(request=request_one, settings=updated_settings)
+    assert reranker_c is not reranker_a
+    assert reranker_c.model_name == "cross-encoder/model-b"
+    assert app_one.state.reranker is reranker_c
+
+    request_two = _make_request_with_app(app=FastAPI())
+    assert get_reranker(request=request_two, settings=settings) is not reranker_a
 
 
 def test_get_rag_estimator_returns_none_without_reformulator_and_wires_settings() -> None:

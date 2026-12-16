@@ -1,6 +1,6 @@
 :: backend/auto/cleanup.cmd
 :: Purpose: Remove known Python/tool cache directories and optionally .venv
-:: Usage: auto\cleanup.cmd [--include-venv] (run from the backend directory)
+:: Usage: auto\cleanup [--include-venv] (run from the backend directory)
 
 @echo off
 cls

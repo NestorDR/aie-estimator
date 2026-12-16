@@ -47,6 +47,10 @@ auto\query_examples.cmd --ingest --output output_examples_s08.txt
 # Compare vector vs. hybrid (vector + English FTS RRF) search side-by-side against POST /api/v1/search
 auto\eval_hybrid_search.cmd --k 5
 # or: uv run python scripts/eval_hybrid_search.py --k 5
+
+# Verify local cross-encoder reranker model loading and sanity-pair ranking
+auto\verify_reranker.cmd
+# or: uv run python scripts/verify_reranker.py
 ```
 
 ## Code Quality & Tests

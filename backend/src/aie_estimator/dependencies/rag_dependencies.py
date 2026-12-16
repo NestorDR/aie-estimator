@@ -35,6 +35,7 @@ from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
+from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.settings import Settings
@@ -124,9 +125,34 @@ def get_rag_ingestor(
     )
 
 
+def get_reranker(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> CrossEncoderReranker:
+    """
+    Return the app-scoped ``CrossEncoderReranker`` singleton stored on ``request.app.state``.
+
+    Rebuilds the wrapper when ``reranker_model`` changes in settings while keeping model
+    weight loading lazy until the first actual scoring call.
+
+    :param request: Incoming HTTP request providing ``app.state`` storage.
+    :param settings: Application settings providing ``reranker_model``.
+
+    :return: Configured ``CrossEncoderReranker`` instance bound to the application state.
+    """
+    # Keep the wrapper on app.state so loaded model weights stay cached across requests,
+    # rebuilding only when RERANKER_MODEL changes in settings.
+    reranker: CrossEncoderReranker | None = getattr(request.app.state, "reranker", None)
+    if reranker is None or reranker.model_name != settings.reranker_model:
+        reranker = CrossEncoderReranker(model_name=settings.reranker_model)
+        request.app.state.reranker = reranker
+    return reranker
+
+
 def get_semantic_retriever(
     repository: VectorStoreRepository = Depends(get_vector_store_repository),
     embedder: OpenAIEmbedder | None = Depends(get_embedder),
+    reranker: CrossEncoderReranker = Depends(get_reranker),
     settings: Settings = Depends(get_settings),
 ) -> SemanticRetriever:
     """
@@ -134,13 +160,18 @@ def get_semantic_retriever(
 
     :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
     :param embedder: Optional ``OpenAIEmbedder`` (``None`` when ``OPENAI_API_KEY`` is unset).
-    :param settings: Application settings providing HNSW and retrieval discipline defaults.
+    :param reranker: App-scoped ``CrossEncoderReranker`` singleton for optional second-stage scoring.
+    :param settings: Application settings providing HNSW (Hierarchical Navigable Small World), retrieval discipline, RRF (Reciprocal Rank Fusion), and reranker defaults.
 
     :return: Configured ``SemanticRetriever`` instance.
     """
     return SemanticRetriever(
         repository=repository,
         embedder=embedder,
+        reranker=reranker,
+        reranker_enabled=settings.reranker_enabled,
+        recall_top_k=settings.retrieval_recall_top_k,
+        rrf_k=settings.retrieval_rrf_k,
         iterative_scan=settings.hnsw_iterative_scan,
         ef_search=settings.hnsw_ef_search,
         distance_threshold=settings.retrieval_distance_threshold,

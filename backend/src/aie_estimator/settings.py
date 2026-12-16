@@ -27,18 +27,30 @@ from aie_estimator.utils.embeddings_utils import DEFAULT_EMBEDDING_DIMENSIONS, D
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger()
 _TEST_PII_HASH_SALT: Final[str] = "test-pii-hash-salt"
+
+# HNSW: Hierarchical Navigable Small World
 # HNSW ef_search (``ef``: exploration factor) controls the candidate list size; 40 is the pgvector and application default.
 # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
-# Iterative scans can continue searching when filters leave too few results:
+DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
+# HNSW iterative scans can continue searching when filters leave too few results:
 # - off: disables iterative scanning (pgvector default).
 # - strict_order: returns candidates in distance order (application default).
 # - relaxed_order: may return a closer candidate after a more distant one and can improve recall.
 # In this application, iterative scanning is enabled only for filtered searches and affects
 # queries that use the HNSW index. Neither mode guarantees exact nearest neighbors.
 IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
-DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
+
 DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD: Final[float] = 0.6
 DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET: Final[int] = 2
+# Candidate chunk count fetched before optional cross-encoder reranking narrows results down to top-k.
+DEFAULT_RETRIEVAL_RECALL_TOP_K: Final[int] = 50
+# RRF (Reciprocal Rank Fusion): Combines ranked lists from multiple retrieval methods (e.g. vector search and full-text search)
+# by summing 1 / (k + rank) from each list.
+# k is a smoothing constant added to each rank to prevent rank #1 in a single list from ranking above
+# results that rank well in both lists.
+DEFAULT_RETRIEVAL_RRF_K: Final[int] = 60
+# Cross-encoder reranker: Re-sorts the retrieved chunks based on their relevance to the query.
+DEFAULT_RERANKER_MODEL: Final[str] = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS: Final[int] = 4000
 DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS: Final[int] = 8000
 
@@ -105,6 +117,12 @@ class Settings(BaseSettings):
     # Retrieval discipline settings (RAG pipeline)
     retrieval_distance_threshold: float = Field(default=DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD, ge=0.0, le=2.0)
     retrieval_max_chunks_per_budget: int = Field(default=DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET, ge=1)
+    retrieval_recall_top_k: int = Field(default=DEFAULT_RETRIEVAL_RECALL_TOP_K, ge=1, le=200)
+    retrieval_rrf_k: int = Field(default=DEFAULT_RETRIEVAL_RRF_K, ge=1, le=1000)
+
+    # Cross-encoder reranking settings (RAG pipeline)
+    reranker_enabled: bool = False
+    reranker_model: str = Field(default=DEFAULT_RERANKER_MODEL, min_length=1)
 
     # Grounded RAG generation settings (RAG pipeline)
     rag_input_context_max_tokens: int = Field(default=DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS, ge=256)

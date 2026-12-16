@@ -1,4 +1,4 @@
-# tests/generation/rag/analysis/test_eval_hybrid_search.py
+# tests/scripts/test_eval_hybrid_search.py
 """
 Offline unit tests for the ``scripts/eval_hybrid_search.py`` side-by-side comparison CLI.
 

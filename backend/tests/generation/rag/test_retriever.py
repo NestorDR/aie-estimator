@@ -21,6 +21,7 @@ from aie_estimator.generation.rag.retriever import (
     _select_diverse_matches,
 )
 from aie_estimator.schemas.search import SearchFilters
+from tests.conftest import StubReranker
 
 
 def _make_match(
@@ -270,6 +271,7 @@ async def test_semantic_retriever_dispatches_hybrid_mode_and_maps_nullable_dista
         distance_threshold=0.6,
         iterative_scan="relaxed_order",
         ef_search=80,
+        rrf_k=60,
     )
     assert response.mode == "hybrid"
     assert response.low_confidence is False
@@ -442,3 +444,227 @@ async def test_search_by_queries_hybrid_dedups_by_highest_score_then_distance_an
     empty_response = await retriever.search_by_queries(["unknown one", "unknown two"], k=3, mode="hybrid")
     assert empty_response.results == []
     assert empty_response.low_confidence is True
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_rerank_override_widens_recall_rescores_and_caps_diversity() -> None:
+    """
+    GIVEN reranker_enabled=False and a StubReranker scoring 3 chunks from doc 1 above 2 chunks from doc 2
+    WHEN SemanticRetriever.search is awaited with rerank=True, k=3, and max_chunks_per_budget=2
+    THEN wide recall runs, cross-encoder rescores, diversity cap applies after rescoring, and ties preserve recall order.
+    """
+    query_vec = [0.5] * EMBEDDING_DIMENSIONS
+    embedder, repository = _make_retriever_doubles(
+        query_vec=query_vec,
+        cosine_matches=[
+            _make_match(1, 2, content="doc2-first", distance=0.10),
+            _make_match(2, 2, content="doc2-second", distance=0.15),
+            _make_match(3, 1, content="doc1-tie-a", distance=0.25),
+            _make_match(4, 1, content="doc1-tie-b", distance=0.30),
+            _make_match(5, 1, content="doc1-top", distance=0.40),
+        ],
+    )
+    stub = StubReranker(
+        scores_by_substring={
+            "doc1-top": 5.0,
+            "doc1-tie-a": 3.0,
+            "doc1-tie-b": 3.0,
+            "doc2-second": 2.0,
+            "doc2-first": 1.0,
+        }
+    )
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        reranker_enabled=False,
+        recall_top_k=50,
+    )
+
+    response = await retriever.search(
+        query="HL7 FHIR integration",
+        k=3,
+        max_chunks_per_budget=2,
+        rerank=True,
+    )
+
+    repository.search_by_cosine_distance.assert_awaited_once_with(
+        query_vec,
+        k=50,
+        filters=None,
+        distance_threshold=0.6,
+        iterative_scan="strict_order",
+        ef_search=40,
+    )
+    assert len(stub.calls) == 1
+    assert response.reranked is True
+    assert response.rerank_time_ms >= 0
+    assert response.low_confidence is False
+    # Reranked order before diversity cap: [5 (5.0, doc 1), 3 (3.0, doc 1), 4 (3.0, doc 1 -> capped), 2 (2.0, doc 2), 1 (1.0, doc 2)].
+    assert [r.chunk_id for r in response.results] == [5, 3, 2]
+    assert [r.rerank_score for r in response.results] == pytest.approx([5.0, 3.0, 2.0])
+    assert response.results[0].distance == pytest.approx(0.40)
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_rerank_false_override_skips_reranker() -> None:
+    """
+    GIVEN reranker_enabled=True and a StubReranker
+    WHEN SemanticRetriever.search is awaited with rerank=False
+    THEN cross-encoder scoring is skipped and reranked=False, rerank_time_ms=0, rerank_score=None.
+    """
+    embedder, repository = _make_retriever_doubles(
+        hybrid_matches=[_make_match(10, 1, content="OAuth2 JWT", distance=0.2, score=0.03)],
+    )
+    stub = StubReranker(default_score=9.0)
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        reranker_enabled=True,
+        rrf_k=45,
+    )
+
+    response = await retriever.search(query="OAuth2", k=2, mode="hybrid", rerank=False)
+
+    repository.search_hybrid.assert_awaited_once()
+    assert repository.search_hybrid.await_args.kwargs["rrf_k"] == 45
+    assert stub.calls == []
+    assert response.reranked is False
+    assert response.rerank_time_ms == 0
+    assert response.results[0].rerank_score is None
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_zero_hits_short_circuits_before_reranker() -> None:
+    """
+    GIVEN reranker_enabled=True and a repository returning zero candidates
+    WHEN SemanticRetriever.search is awaited
+    THEN the reranker is never invoked and low_confidence=True, reranked=False, rerank_time_ms=0.
+    """
+    embedder, repository = _make_retriever_doubles(cosine_matches=[])
+    stub = StubReranker(default_score=1.0)
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        reranker_enabled=True,
+    )
+
+    response = await retriever.search(query="no match query", k=5)
+
+    assert stub.calls == []
+    assert response.results == []
+    assert response.low_confidence is True
+    assert response.reranked is False
+    assert response.rerank_time_ms == 0
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_raises_when_rerank_active_without_reranker() -> None:
+    """
+    GIVEN a SemanticRetriever with reranker=None
+    WHEN search or search_by_queries is awaited with rerank=True
+    THEN RetrieverUnavailableError is raised with reason='reranker_unavailable' before embedding or DB calls.
+    """
+    embedder, repository = _make_retriever_doubles()
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, reranker=None)
+
+    with pytest.raises(RetrieverUnavailableError, match=r"Reranker service is not available") as exc_info:
+        await retriever.search(query="OAuth2", k=5, rerank=True)
+    assert exc_info.value.reason == "reranker_unavailable"
+
+    with pytest.raises(RetrieverUnavailableError, match=r"Reranker service is not available"):
+        await retriever.search_by_queries(["OAuth2", "JWT"], k=5, rerank=True)
+
+    embedder.embed_one.assert_not_called()
+    embedder.embed_many.assert_not_called()
+    repository.search_by_cosine_distance.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_raises_when_reranker_returns_mismatched_score_count() -> None:
+    """
+    GIVEN a reranker returning fewer scores than candidate chunks
+    WHEN SemanticRetriever.search runs with rerank=True
+    THEN RuntimeError is raised rather than silently dropping candidates.
+    """
+    embedder, repository = _make_retriever_doubles(
+        cosine_matches=[_make_match(1, 1, content="a"), _make_match(2, 2, content="b")],
+    )
+    stub = StubReranker(fixed_scores=[1.0])
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, reranker=stub)
+
+    with pytest.raises(RuntimeError, match=r"Expected|returned 1 scores for 2"):
+        await retriever.search(query="OAuth2", k=2, rerank=True)
+
+
+@pytest.mark.anyio
+async def test_search_by_queries_runs_single_batched_rerank_pass_capped_to_recall_top_k() -> None:
+    """
+    GIVEN multiple sub-queries with overlapping hits and recall_top_k=3
+    WHEN search_by_queries runs with rerank=True
+    THEN it deduplicates, caps pooled hits to recall_top_k, runs one reranker pass against joined queries, and caps per-budget afterward.
+    """
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=vecs)
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            [
+                _make_match(10, 1, content="weak-first", distance=0.10),
+                _make_match(11, 2, content="best-reranked", distance=0.20),
+            ],
+            [
+                _make_match(11, 2, content="best-reranked", distance=0.15),
+                _make_match(12, 3, content="mid-reranked", distance=0.25),
+                _make_match(13, 4, content="dropped-by-recall-cap", distance=0.35),
+            ],
+        ]
+    )
+    stub = StubReranker(
+        scores_by_substring={
+            "best-reranked": 4.0,
+            "mid-reranked": 2.5,
+            "weak-first": 0.5,
+            "dropped-by-recall-cap": 9.9,
+        }
+    )
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        recall_top_k=3,
+        max_chunks_per_budget=2,
+    )
+
+    response = await retriever.search_by_queries(["OAuth2", "JWT auth"], k=2, rerank=True)
+
+    assert len(stub.calls) == 1
+    assert stub.calls[0][0] == "OAuth2 | JWT auth"
+    assert len(stub.calls[0][1]) == 3
+    assert response.reranked is True
+    assert response.rerank_time_ms >= 0
+    assert [r.chunk_id for r in response.results] == [11, 12]
+    assert [r.rerank_score for r in response.results] == pytest.approx([4.0, 2.5])
+
+
+@pytest.mark.anyio
+async def test_search_by_queries_single_query_forwards_rerank_override() -> None:
+    """
+    GIVEN a single-element queries list and rerank=True
+    WHEN SemanticRetriever.search_by_queries is awaited
+    THEN it forwards rerank=True to single-query search without calling embed_many.
+    """
+    embedder, repository = _make_retriever_doubles(
+        cosine_matches=[_make_match(7, 1, content="HL7 FHIR R4", distance=0.12)],
+    )
+    stub = StubReranker(scores_by_substring={"FHIR": 3.5})
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, reranker=stub)
+
+    response = await retriever.search_by_queries(["FHIR R4"], k=3, rerank=True)
+
+    embedder.embed_many.assert_not_called()
+    assert len(stub.calls) == 1
+    assert response.reranked is True
+    assert response.results[0].rerank_score == pytest.approx(3.5)

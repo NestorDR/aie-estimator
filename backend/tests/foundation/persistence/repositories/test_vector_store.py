@@ -607,3 +607,24 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     serialized_logs = str(logs)
     for secret_value in ("HL7 FHIR R4", "healthcare", "FHIR"):
         assert secret_value not in serialized_logs
+
+
+@pytest.mark.anyio
+async def test_search_hybrid_binds_custom_rrf_k() -> None:
+    """
+    GIVEN a custom rrf_k value passed to search_hybrid
+    WHEN search_hybrid executes
+    THEN the custom rrf_k integer is bound in query parameters instead of the default 60.
+    """
+    pool = _RecordingAsyncPool(fetchall_result=[])
+
+    await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
+        "OAuth2 banking API",
+        _unit_vector(),
+        k=5,
+        rrf_k=25,
+    )
+
+    _, params = pool.executed[1]
+    assert isinstance(params, dict)
+    assert params["rrf_k"] == 25

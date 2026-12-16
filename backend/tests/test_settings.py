@@ -37,6 +37,11 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"retrieval_distance_threshold": -0.01}, ValidationError, r"greater than or equal to 0"),
         ({"retrieval_distance_threshold": 2.01}, ValidationError, r"less than or equal to 2"),
         ({"retrieval_max_chunks_per_budget": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_recall_top_k": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_recall_top_k": 201}, ValidationError, r"less than or equal to 200"),
+        ({"retrieval_rrf_k": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_rrf_k": 1001}, ValidationError, r"less than or equal to 1000"),
+        ({"reranker_model": ""}, ValidationError, r"at least 1 character"),
         ({"rag_input_context_max_tokens": 255}, ValidationError, r"greater than or equal to 256"),
         ({"rag_output_generation_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
         ({"retrieval_rate_limit_per_minute": 0}, ValidationError, r"greater than or equal to 1"),
@@ -60,6 +65,11 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "retrieval_distance_threshold_below_min",
         "retrieval_distance_threshold_above_max",
         "retrieval_max_chunks_per_budget_non_positive",
+        "retrieval_recall_top_k_below_min",
+        "retrieval_recall_top_k_above_max",
+        "retrieval_rrf_k_below_min",
+        "retrieval_rrf_k_above_max",
+        "reranker_model_empty",
         "rag_input_context_max_tokens_below_min",
         "rag_output_generation_max_tokens_non_positive",
         "retrieval_rate_limit_per_minute_non_positive",
@@ -621,29 +631,56 @@ def test_settings_pii_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    GIVEN default settings and RETRIEVAL_DISTANCE_THRESHOLD / RETRIEVAL_MAX_CHUNKS_PER_BUDGET env vars
+    GIVEN default settings and RETRIEVAL_* / RERANKER_* env vars
     WHEN Settings is instantiated
-    THEN defaults are 0.6 and 2, env vars override both fields, and direct keyword arguments work.
+    THEN defaults match canonical values, env vars override all fields, and direct keyword arguments work.
 
     :param monkeypatch: Pytest monkeypatch fixture.
     """
-    monkeypatch.delenv("RETRIEVAL_DISTANCE_THRESHOLD", raising=False)
-    monkeypatch.delenv("RETRIEVAL_MAX_CHUNKS_PER_BUDGET", raising=False)
+    for var in (
+        "RETRIEVAL_DISTANCE_THRESHOLD",
+        "RETRIEVAL_MAX_CHUNKS_PER_BUDGET",
+        "RETRIEVAL_RECALL_TOP_K",
+        "RETRIEVAL_RRF_K",
+        "RERANKER_ENABLED",
+        "RERANKER_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
 
     default_settings = Settings(app_env=Environment.TEST)
     assert default_settings.retrieval_distance_threshold == pytest.approx(0.6)
     assert default_settings.retrieval_max_chunks_per_budget == 2
+    assert default_settings.retrieval_recall_top_k == 50
+    assert default_settings.retrieval_rrf_k == 60
+    assert default_settings.reranker_enabled is False
+    assert default_settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
     monkeypatch.setenv("RETRIEVAL_DISTANCE_THRESHOLD", "0.45")
     monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_BUDGET", "3")
+    monkeypatch.setenv("RETRIEVAL_RECALL_TOP_K", "75")
+    monkeypatch.setenv("RETRIEVAL_RRF_K", "30")
+    monkeypatch.setenv("RERANKER_ENABLED", "true")
+    monkeypatch.setenv("RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
     env_settings = Settings(app_env=Environment.TEST)
     assert env_settings.retrieval_distance_threshold == pytest.approx(0.45)
     assert env_settings.retrieval_max_chunks_per_budget == 3
+    assert env_settings.retrieval_recall_top_k == 75
+    assert env_settings.retrieval_rrf_k == 30
+    assert env_settings.reranker_enabled is True
+    assert env_settings.reranker_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 
     kwarg_settings = Settings(
         app_env=Environment.TEST,
         retrieval_distance_threshold=0.75,
         retrieval_max_chunks_per_budget=4,
+        retrieval_recall_top_k=100,
+        retrieval_rrf_k=80,
+        reranker_enabled=True,
+        reranker_model="custom/reranker",
     )
     assert kwarg_settings.retrieval_distance_threshold == pytest.approx(0.75)
     assert kwarg_settings.retrieval_max_chunks_per_budget == 4
+    assert kwarg_settings.retrieval_recall_top_k == 100
+    assert kwarg_settings.retrieval_rrf_k == 80
+    assert kwarg_settings.reranker_enabled is True
+    assert kwarg_settings.reranker_model == "custom/reranker"

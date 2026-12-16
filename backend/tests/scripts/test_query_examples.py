@@ -1,4 +1,4 @@
-# tests/generation/rag/analysis/test_query_examples.py
+# tests/scripts/test_query_examples.py
 """
 Offline unit tests for the ``scripts/query_examples.py`` verification CLI.
 

@@ -1,6 +1,7 @@
 :: auto/compare_chunkers.cmd
 :: Purpose: Compare RAG budget chunking strategies and transcript topic segmentation
-:: Usage: auto\compare_chunkers.cmd [FLAGS] (run from the backend directory)
+:: Usage: auto\compare_chunkers [FLAGS] (run from the backend directory)
+::        auto\compare_chunkers --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit
@@ -33,9 +34,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
 :: --transcript-thresholds .....: comma-separated thresholds for --plain-text (defaults to 0.45,0.55,0.65)
 :: --output PATH ...............: write Markdown comparison report to PATH
 :: --help ......................: display CLI usage and exit
-::
-:: EXAMPLE:
-::   auto\compare_chunkers --json --plain-text --strategies all --queries default --show-stats --show-top-k 3 --resolve-parents
 uv run python scripts/compare_chunkers.py %* || goto command_failed
 
 echo [SUCCESS] Chunking comparison completed.>&2

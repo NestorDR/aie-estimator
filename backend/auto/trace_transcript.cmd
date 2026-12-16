@@ -1,7 +1,7 @@
 :: auto/trace_transcript.cmd
 :: Purpose: Run live RAG trace (Step 1 embedding + Step 2 vector/hybrid search) on a raw transcript
 :: Usage: auto\trace_transcript [--transcript ..\examples\transcripts\02_ambiguous.txt] [--k 5] [--base-url http://127.0.0.1:8000] [--output trace.json]
-::        auto\trace_transcript.cmd --k 5
+::        auto\trace_transcript --k 5
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit
@@ -29,9 +29,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
 :: --k ...................: Top-k results per mode (1..50, default: 5)
 :: --output ..............: Optional UTF-8 JSON file path to save the trace output
 :: --help ................: Display CLI usage and exit
-::
-:: EXAMPLE:
-::   auto\trace_transcript --k 5
 uv run python scripts/trace_transcript.py %* || goto command_failed
 
 echo [SUCCESS] Transcript trace completed.>&2

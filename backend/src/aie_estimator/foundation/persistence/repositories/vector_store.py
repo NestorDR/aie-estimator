@@ -25,22 +25,11 @@ import structlog
 
 # --- App modules ---
 from aie_estimator.schemas.search import SearchFilters, SearchMode
-from aie_estimator.settings import DEFAULT_HNSW_EF_SEARCH, IterativeScanMode
+from aie_estimator.settings import DEFAULT_HNSW_EF_SEARCH, DEFAULT_RETRIEVAL_RRF_K, IterativeScanMode
 
 log: Final[structlog.stdlib.BoundLogger] = structlog.get_logger(__name__)
 
 EMBEDDING_DIMENSIONS: Final[int] = 1536
-# Reciprocal Rank Fusion (RRF) combines vector and full-text lists using ordinal rank positions:
-#   score = COALESCE(1.0 / (_RRF_K + vec_rank), 0.0) + COALESCE(1.0 / (_RRF_K + fts_rank), 0.0)
-# where:
-#   - vec_rank (vector rank): 1-based position (1, 2, 3, ...) in the cosine-distance candidate list (1 = closest embedding).
-#   - fts_rank (full-text search rank): 1-based position (1, 2, 3, ...) in the PostgreSQL full-text search (ts_rank_cd) candidate list (1 = best keyword match).
-#   - When a chunk appears in only one list, its rank in the other is NULL and contributes 0.0 via COALESCE(..., 0.0).
-# Rank-based fusion avoids fragile min-max normalization or corpus-specific weights across incompatible scales
-# (cosine distance in [0, 2] where lower is better vs. unbounded ts_rank_cd where higher is better).
-# _RRF_K = 60 is the standard damping constant: it smooths the gap between rank #1 and #2/#3 so a single-leg
-# spike (1/61 = 0.01639) is beaten by a chunk corroborated across both searches (#3 + #2 = 0.03200).
-_RRF_K: Final[int] = 60
 _HYBRID_CANDIDATE_MULTIPLIER: Final[int] = 4
 _MIN_HYBRID_CANDIDATES: Final[int] = 20
 
@@ -97,8 +86,8 @@ class ChunkMatch(ChunkBaseModel):
     # Always set in vector mode; can be None in hybrid mode when a chunk matched only by keyword search.
     distance: float | None = None
     # Combined relevance score computed by PostgreSQL in hybrid mode (higher is better; None in vector mode).
-    # Uses RRF (Reciprocal Rank Fusion): 1 / (60 + vector_rank) + 1 / (60 + text_rank), with 0 for any list
-    # the chunk did not match (for example, #1 in both lists scores 2/61 ~= 0.033; #1 in one list scores 1/61 ~= 0.016).
+    # Uses RRF (Reciprocal Rank Fusion): 1 / (rrf_k + vector_rank) + 1 / (rrf_k + text_rank), with 0 for any list
+    # the chunk did not match (for example, with default rrf_k=60, #1 in both lists scores 2/61 ~= 0.033; #1 in one list scores 1/61 ~= 0.016).
     score: float | None = None
 
 
@@ -487,19 +476,20 @@ class VectorStoreRepository:
             conn.transaction(),
             conn.cursor(row_factory=class_row(ChunkMatch)) as cur,
         ):
-            # HNSW ef_search (ef = exploration factor) controls the candidate list size; 40 is the pgvector and application default.
-            # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
-            # Iterative scans can continue searching when filters leave too few results:
-            # - off: disables iterative scanning (pgvector default).
-            # - strict_order: returns candidates in distance order (application default).
-            # - relaxed_order: may return a closer candidate after a more distant one and can improve recall.
-
-            # set_config expects text parameter values; convert ef_search explicitly so psycopg binds text.
+            
             await cur.execute(
+                # set_config expects text parameter values; convert ef_search explicitly so psycopg binds text.
                 _SET_HNSW_SEARCH_GUCS_SQL,
                 {
+                    # HNSW ef_search (ef = exploration factor) controls the candidate list size; 40 is the pgvector and application default.
+                    # Increasing it may improve recall at the cost of latency, independently of iterative scan mode.
                     "ef_search": str(ef_search),
-                    "iterative_scan": effective_iterative_scan,  # Set effective iterative scan mode
+
+                    # HNSW iterative scans can continue searching when filters leave too few results:
+                    # - off: disables iterative scanning (pgvector default).
+                    # - strict_order: returns candidates in distance order (application default).
+                    # - relaxed_order: may return a closer candidate after a more distant one and can improve recall.
+                    "iterative_scan": effective_iterative_scan,
                 },
             )
             await cur.execute(search_sql, params)
@@ -575,6 +565,7 @@ class VectorStoreRepository:
         distance_threshold: float | None = None,
         iterative_scan: IterativeScanMode = "strict_order",
         ef_search: int = DEFAULT_HNSW_EF_SEARCH,
+        rrf_k: int = DEFAULT_RETRIEVAL_RRF_K,
     ) -> list[ChunkMatch]:
         """
         Fuse dense ``halfvec(1536)`` cosine search and English full-text search via Reciprocal Rank Fusion (RRF).
@@ -586,6 +577,7 @@ class VectorStoreRepository:
         :param distance_threshold: Optional maximum cosine distance cutoff applied to dense vector candidates only.
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode applied transaction-locally when filtered.
         :param ef_search: pgvector ``hnsw.ef_search`` beam width applied transaction-locally.
+        :param rrf_k: RRF smoothing constant added to each leg's 1-based rank (default ``60``).
 
         :return: Ordered list of immutable ``ChunkMatch`` records sorted by descending RRF ``score``.
         :raises ValueError: If ``query_text`` is blank, ``k < 1``, or ``query_vector`` is not 1536-dim.
@@ -599,15 +591,28 @@ class VectorStoreRepository:
             filters,
             distance_threshold=distance_threshold,
         )
+
         # Hybrid search runs two separate ranked queries (vector similarity and full-text match) and combines their ranks via RRF.
         # Fetching only k rows from each query would drop chunks that rank high in one search (e.g., #1 on an exact acronym)
         # but just outside top-k in the other; max(k * 4, 20) gives both lists enough overlap to combine accurately while keeping each CTE bounded.
+
+        # RRF (Reciprocal Rank Fusion) combines vector and full-text lists using ordinal rank positions:
+        #   score = COALESCE(1.0 / (rrf_k + vec_rank), 0.0) + COALESCE(1.0 / (rrf_k + fts_rank), 0.0)
+        # where:
+        #   - vec_rank (vector rank): 1-based position (1, 2, 3, ...) in the cosine-distance candidate list (1 = closest embedding).
+        #   - fts_rank (full-text search rank): 1-based position (1, 2, 3, ...) in the PostgreSQL full-text search (ts_rank_cd) candidate list (1 = best keyword match).
+        #   - When a chunk appears in only one list, its rank in the other is NULL and contributes 0.0 via COALESCE(..., 0.0).
+        # Rank-based fusion avoids fragile min-max normalization or corpus-specific weights across incompatible scales
+        # (cosine distance in [0, 2] where lower is better vs. unbounded ts_rank_cd where higher is better).
+        # Default rrf_k = 60 (DEFAULT_RETRIEVAL_RRF_K) is the standard damping constant: it smooths the gap between rank #1 and #2/#3 so a single-leg
+        # spike (1/61 = 0.01639) is beaten by a chunk corroborated across both searches (#3 + #2 = 0.03200).
+        
         candidate_limit = max(k * _HYBRID_CANDIDATE_MULTIPLIER, _MIN_HYBRID_CANDIDATES)
         params: dict[str, Any] = {
             "query_text": query_text,
             "query_halfvec": HalfVector(query_vector),
             "candidate_limit": candidate_limit,
-            "rrf_k": _RRF_K,
+            "rrf_k": rrf_k,
             "k": k,
             **filter_params,
         }

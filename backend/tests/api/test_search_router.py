@@ -18,6 +18,7 @@ from structlog.testing import capture_logs
 from aie_estimator.api.rag import search_execution
 from aie_estimator.dependencies import (
     get_embedder,
+    get_reranker,
     get_semantic_retriever,
     get_vector_store_repository,
 )
@@ -29,7 +30,7 @@ from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
-from tests.conftest import make_mock_tracer, make_search_doubles, span_attrs
+from tests.conftest import StubReranker, make_mock_tracer, make_search_doubles, span_attrs
 
 _URL: Final[str] = "/api/v1/search"
 _REQUEST: Final[httpx.Request] = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
@@ -40,6 +41,7 @@ def _build_client(
     embedder: Any = None,
     repository: Any = None,
     retriever: SemanticRetriever | None = None,
+    reranker: Any = None,
 ) -> Generator[TestClient]:
     """Yield a FastAPI ``TestClient`` with overridden search dependencies."""
     app = create_app(settings=Settings(app_env=Environment.TEST))
@@ -48,6 +50,8 @@ def _build_client(
     else:
         app.dependency_overrides[get_embedder] = lambda: embedder
         app.dependency_overrides[get_vector_store_repository] = lambda: repository
+        if reranker is not None:
+            app.dependency_overrides[get_reranker] = lambda: reranker
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -232,6 +236,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "k": 0},
         {"query": "valid", "k": 51},
         {"query": "valid", "mode": "keyword"},
+        {"query": "valid", "rerank": "maybe"},
+        {"query": "valid", "rerank": 123},
         {"query": "valid", "distance_threshold": -0.1},
         {"query": "valid", "distance_threshold": 2.5},
         {"query": "valid", "max_chunks_per_budget": 0},
@@ -250,6 +256,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "k-zero",
         "k-above-max",
         "unsupported-mode",
+        "invalid-rerank-string",
+        "invalid-rerank-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-budget-zero",
@@ -328,6 +336,7 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
         distance_threshold=0.6,
         iterative_scan="strict_order",
         ef_search=40,
+        rrf_k=60,
     )
 
     recorded_attrs = span_attrs(mock_span)
@@ -427,3 +436,79 @@ def test_search_maps_upstream_and_db_errors_to_sanitized_responses(
     assert "secret" not in response.json()["detail"].lower()
     failed_log = next(entry for entry in logs if entry["event"] == "search_query_failed")
     assert failed_log["mode"] == "vector"
+
+
+def test_search_rerank_override_records_scores_and_telemetry() -> None:
+    """
+    GIVEN a POST /api/v1/search request with rerank=True and an offline StubReranker
+    WHEN the request succeeds
+    THEN results are reordered by rerank_score, response reports reranked=True, and span/logs record rerank telemetry.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=10,
+                document_id=1,
+                source_path="budgets/bud-1.json",
+                document_metadata={"budget_id": "BUD-1"},
+                chunk_type="budget_component",
+                content="Generic middleware layer",
+                metadata={},
+                distance=0.15,
+            ),
+            ChunkMatch(
+                id=20,
+                document_id=2,
+                source_path="budgets/bud-2.json",
+                document_metadata={"budget_id": "BUD-2"},
+                chunk_type="budget_component",
+                content="HL7 FHIR R4 patient mapping",
+                metadata={},
+                distance=0.35,
+            ),
+        ],
+    )
+    stub = StubReranker(scores_by_substring={"FHIR": 5.5, "Generic": -1.2})
+    mock_tracer, mock_span = make_mock_tracer()
+
+    with patch.object(search_execution, "_TRACER", mock_tracer):
+        for client in _build_client(embedder=embedder, repository=repository, reranker=stub):
+            with capture_logs() as logs:
+                response = client.post(_URL, json={"query": "HL7 FHIR R4", "k": 2, "rerank": True})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reranked"] is True
+    assert isinstance(body["rerank_time_ms"], int)
+    assert body["rerank_time_ms"] >= 0
+    assert [item["chunk_id"] for item in body["results"]] == [20, 10]
+    assert [item["rerank_score"] for item in body["results"]] == pytest.approx([5.5, -1.2])
+
+    recorded_attrs = span_attrs(mock_span)
+    assert recorded_attrs["search.rerank"] is True
+    assert recorded_attrs["search.rerank_time_ms"] == body["rerank_time_ms"]
+
+    started_log = next(entry for entry in logs if entry["event"] == "search_query_started")
+    completed_log = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert started_log["rerank"] is True
+    assert completed_log["rerank"] is True
+    assert completed_log["rerank_time_ms"] == body["rerank_time_ms"]
+
+
+def test_search_returns_503_when_rerank_requested_without_reranker() -> None:
+    """
+    GIVEN a SemanticRetriever without a reranker
+    WHEN POST /api/v1/search is called with rerank=True
+    THEN HTTP 503 is returned and search_query_failed logs reason='reranker_unavailable'.
+    """
+    embedder, repository = make_search_doubles()
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, reranker=None)
+
+    for client in _build_client(retriever=retriever):
+        with capture_logs() as logs:
+            response = client.post(_URL, json={"query": "OAuth2", "rerank": True})
+
+    assert response.status_code == 503
+    assert "reranker" in response.json()["detail"].lower()
+    failed_log = next(entry for entry in logs if entry["event"] == "search_query_failed")
+    assert failed_log["reason"] == "reranker_unavailable"

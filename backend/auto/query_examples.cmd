@@ -1,7 +1,7 @@
 :: auto/query_examples.cmd
 :: Purpose: Run the 5 representative semantic search queries against POST /api/v1/search
 :: Usage: auto\query_examples [--ingest] [--k 5] [--base-url http://127.0.0.1:8000] [--output output_examples_s08.txt]
-::        auto\query_examples.cmd --ingest --output output_examples_s08.txt
+::        auto\query_examples --ingest --output output_examples_s08.txt
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit
@@ -30,9 +30,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
 :: --budgets-path ........: Sample budgets JSON path used with --ingest
 :: --output ..............: Optional UTF-8 file path to save the formatted report
 :: --help ................: Display CLI usage and exit
-::
-:: EXAMPLE:
-::   auto\query_examples --ingest --output output_examples_s08.txt
 uv run python scripts/query_examples.py %* || goto command_failed
 
 echo [SUCCESS] Semantic search examples completed.>&2

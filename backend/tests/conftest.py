@@ -5,6 +5,9 @@ import asyncio
 from collections.abc import Callable, Generator
 import io
 import sys
+import threading
+import time
+from types import ModuleType
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -284,6 +287,101 @@ def make_search_doubles(
         side_effect=search_error,
     )
     return embedder, repository
+
+
+class StubReranker:
+    """Deterministic offline ``Reranker`` stub recording calls and scoring candidate documents."""
+
+    def __init__(
+        self,
+        *,
+        scores_by_substring: dict[str, float] | None = None,
+        default_score: float = 0.0,
+        model_name: str = "stub/cross-encoder",
+        fixed_scores: list[float] | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        """
+        Configure substring-based or fixed scores for offline retriever and router tests.
+
+        :param scores_by_substring: Mapping from document text substring to deterministic float score.
+        :param default_score: Fallback score when no substring matches.
+        :param model_name: Exposed model identifier matching ``CrossEncoderReranker.model_name``.
+        :param fixed_scores: Optional explicit score list returned verbatim.
+        :param error: Optional exception raised when ``score`` is invoked.
+        """
+        self.model_name = model_name
+        self._scores_by_substring = scores_by_substring or {}
+        self._default_score = default_score
+        self._fixed_scores = fixed_scores
+        self._error = error
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        """
+        Record inputs and return deterministic float scores for ``documents``.
+
+        :param query: Search query text.
+        :param documents: Candidate document strings.
+
+        :return: Float scores aligned with ``documents``.
+        :raises Exception: Configured test failure when ``error`` is set.
+        """
+        self.calls.append((query, list(documents)))
+        if self._error is not None:
+            raise self._error
+        if self._fixed_scores is not None:
+            return list(self._fixed_scores)
+        return [
+            float(
+                next(
+                    (val for needle, val in self._scores_by_substring.items() if needle in doc),
+                    self._default_score,
+                )
+            )
+            for doc in documents
+        ]
+
+
+def install_fake_sentence_transformers(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    score_fn: Any = None,
+    init_delay_seconds: float = 0.0,
+) -> tuple[list[str], list[list[tuple[str, str]]]]:
+    """
+    Register an offline stub ``sentence_transformers`` module in ``sys.modules``.
+
+    :param monkeypatch: Pytest monkeypatch fixture.
+    :param score_fn: Optional callable computing scores from ``(query, document)`` pairs.
+    :param init_delay_seconds: Optional sleep simulating model weight loading latency.
+
+    :return: Tuple of ``(loaded_models, recorded_predict_batches)`` trackers.
+    """
+    loaded_models: list[str] = []
+    recorded_batches: list[list[tuple[str, str]]] = []
+    tracker_lock = threading.Lock()
+
+    class _FakeCrossEncoder:
+        """Minimal offline stand-in for ``sentence_transformers.CrossEncoder``."""
+
+        def __init__(self, model_name: str) -> None:
+            if init_delay_seconds > 0:
+                time.sleep(init_delay_seconds)
+            with tracker_lock:
+                loaded_models.append(model_name)
+
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            with tracker_lock:
+                recorded_batches.append(list(pairs))
+            if score_fn is not None:
+                return [float(score_fn(query, doc)) for query, doc in pairs]
+            return [float(len(doc)) for _, doc in pairs]
+
+    fake_module = ModuleType("sentence_transformers")
+    fake_module.CrossEncoder = _FakeCrossEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_module)
+    return loaded_models, recorded_batches
 
 
 def make_mock_tracer() -> tuple[MagicMock, MagicMock]:

@@ -1,6 +1,6 @@
 :: auto\dev.cmd
 :: Purpose: Launch FastAPI backend in the current console (blocking)
-:: Usage: auto\dev.cmd (run from the project root directory)
+:: Usage: auto\dev (run from the project root directory)
 
 uv run aie-estimator
 

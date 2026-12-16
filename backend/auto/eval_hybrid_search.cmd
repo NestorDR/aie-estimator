@@ -1,7 +1,7 @@
 :: auto/eval_hybrid_search.cmd
 :: Purpose: Compare vector vs. hybrid search side-by-side against POST /api/v1/search
 :: Usage: auto\eval_hybrid_search [--k 5] [--base-url http://127.0.0.1:8000] [--output hybrid_eval.txt]
-::        auto\eval_hybrid_search.cmd --k 5 --output hybrid_eval_s08.txt
+::        auto\eval_hybrid_search --k 5 --output hybrid_eval_s08.txt
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit
@@ -28,9 +28,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
 :: --k ...................: Top-k results per mode (1..50, default: 5)
 :: --output ..............: Optional UTF-8 file path to save the formatted comparison report
 :: --help ................: Display CLI usage and exit
-::
-:: EXAMPLE:
-::   auto\eval_hybrid_search --k 5
 uv run python scripts/eval_hybrid_search.py %* || goto command_failed
 
 echo [SUCCESS] Hybrid search evaluation completed.>&2

@@ -371,11 +371,14 @@ def test_server_lifespan_closes_initialized_rag_app_state_singletons() -> None:
     with TestClient(test_app):
         test_app.state.rate_limiter = mock_limiter
         test_app.state.idempotency_store = mock_store
+        assert test_app.state.reranker is None
+        test_app.state.reranker = MagicMock()
 
     mock_limiter.close.assert_awaited_once()
     mock_store.close.assert_awaited_once()
     assert test_app.state.rate_limiter is None
     assert test_app.state.idempotency_store is None
+    assert test_app.state.reranker is None
 
 
 def test_server_500_unhandled_exception_echoes_request_id(

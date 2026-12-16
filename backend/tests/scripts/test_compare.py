@@ -1,4 +1,4 @@
-# tests/generation/rag/analysis/test_compare.py
+# tests/scripts/test_compare.py
 """
 Offline unit tests for the standalone ``scripts/compare.py`` CLI.
 

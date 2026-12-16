@@ -29,11 +29,13 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
     assert req.query == "OAuth2 API authentication"
     assert req.k == DEFAULT_SEARCH_K
     assert req.mode == "vector"
+    assert req.rerank is None
     assert req.distance_threshold is None
     assert req.max_chunks_per_budget is None
 
-    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid"})
+    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid", "rerank": True})
     assert hybrid_req.mode == "hybrid"
+    assert hybrid_req.rerank is True
 
 
 @pytest.mark.parametrize(
@@ -45,6 +47,8 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         ({"query": "valid", "k": -1}, r"greater than or equal to 1"),
         ({"query": "valid", "k": MAX_SEARCH_K + 1}, r"less than or equal to 50"),
         ({"query": "valid", "mode": "keyword"}, r"Input should be"),
+        ({"query": "valid", "rerank": "maybe"}, r"valid boolean"),
+        ({"query": "valid", "rerank": 123}, r"valid boolean"),
         ({"query": "valid", "distance_threshold": -0.01}, r"greater than or equal to 0"),
         ({"query": "valid", "distance_threshold": 2.01}, r"less than or equal to 2"),
         ({"query": "valid", "max_chunks_per_budget": 0}, r"greater than or equal to 1"),
@@ -58,6 +62,8 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         "k-negative",
         "k-above-max",
         "unsupported-mode",
+        "invalid-rerank-string",
+        "invalid-rerank-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-budget-zero",
@@ -120,15 +126,35 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
     assert response.mode == "hybrid"
     assert response.embedding_time_ms == 15
     assert response.db_time_ms == 27
+    assert response.reranked is False
+    assert response.rerank_time_ms == 0
     assert response.low_confidence is False
     assert response.results[0].chunk_id == 10
     assert response.results[0].score is None
+    assert response.results[0].rerank_score is None
     assert response.results[0].source_path == "budgets/bud-1.json"
     assert response.results[0].document_metadata["budget_id"] == "BUD-1"
     assert response.results[1].distance is None
     assert response.results[1].score == pytest.approx(0.016393)
+    assert response.results[1].rerank_score is None
     assert response.results[1].source_path is None
     assert response.results[1].document_metadata == {}
+
+    reranked_result = SearchResult.model_validate(
+        {
+            "chunk_id": 12,
+            "document_id": 4,
+            "chunk_type": "budget_component",
+            "content": "Cross-encoder reranked hit",
+            "distance": 0.2,
+            "score": 0.03,
+            "rerank_score": 4.25,
+        }
+    )
+    assert reranked_result.rerank_score == pytest.approx(4.25)
+
+    with pytest.raises(ValidationError, match=r"greater than or equal to 0"):
+        SearchResponse(query="OAuth2", k=5, search_time_ms=10, rerank_time_ms=-1)
 
     with pytest.raises(ValidationError, match=r"Extra inputs"):
         SearchResult.model_validate(

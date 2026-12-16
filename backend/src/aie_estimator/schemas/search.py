@@ -113,6 +113,10 @@ class SearchRequest(BaseModel):
         default="vector",
         description="Retrieval strategy: 'vector' for dense semantic similarity or 'hybrid' for semantic plus full-text rank fusion.",
     )
+    rerank: bool | None = Field(
+        default=None,
+        description="Optional per-request cross-encoder reranking toggle; null inherits the server default.",
+    )
     distance_threshold: float | None = Field(
         default=None,
         ge=0.0,
@@ -154,6 +158,11 @@ class SearchResult(BaseModel):
         default=None,
         description="Reciprocal Rank Fusion (RRF) score in hybrid mode (higher is more relevant), or null in vector mode.",
     )
+    # Populated only when cross-encoder reranking runs on the candidate pool (higher = more relevant); otherwise None.
+    rerank_score: float | None = Field(
+        default=None,
+        description="Cross-encoder relevance score assigned during reranking (higher is more relevant), or null when skipped.",
+    )
     metadata: dict[str, Any] = Field(default_factory=dict, description="Structured metadata attached to the chunk.")
     source_path: str | None = Field(
         default=None,
@@ -176,6 +185,8 @@ class SearchResponse(BaseModel):
     search_time_ms: int = Field(ge=0, description="End-to-end search latency in milliseconds.")
     embedding_time_ms: int = Field(default=0, ge=0, description="Time spent generating query embeddings in milliseconds.")
     db_time_ms: int = Field(default=0, ge=0, description="Time spent executing retrieval queries in milliseconds.")
+    reranked: bool = Field(default=False, description="True when cross-encoder reranking scored the recalled candidates.")
+    rerank_time_ms: int = Field(default=0, ge=0, description="Time spent scoring candidates with the cross-encoder in milliseconds.")
     low_confidence: bool = Field(
         default=False,
         description="True when no chunks qualified under the active threshold and filters.",

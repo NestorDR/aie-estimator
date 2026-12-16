@@ -353,6 +353,7 @@ def test_estimate_rate_limit_isolates_retrieval_scope() -> None:
     mock_retriever = MagicMock(spec=SemanticRetriever)
     mock_retriever.iterative_scan = "strict_order"
     mock_retriever.ef_search = 40
+    mock_retriever.reranker_enabled = False
     mock_retriever.search = AsyncMock(
         return_value=SearchResponse(
             query="OAuth2",

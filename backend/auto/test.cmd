@@ -1,7 +1,7 @@
 :: auto/test.cmd
 :: Purpose: Run all tests in the project and clean up temporary test artifacts
-:: Usage: auto\test.cmd [target_test_script.py]
-:: Usage: auto\test.cmd --live-db  # Run tests against a live database (requires .env.dev to be configured)
+:: Usage: auto\test [target_test_script.py]
+::        auto\test --live-db  # Run tests against a live database (requires .env.dev to be configured)
 
 @echo off
 cls

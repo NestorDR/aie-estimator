@@ -127,6 +127,19 @@ class Server:
         setattr(app.state, attr_name, None)
         setattr(app.state, config_attr_name, None)
 
+    @staticmethod
+    def _reset_rag_app_state(app: FastAPI) -> None:
+        """
+        Reset lazily initialized RAG app-state singleton slots to ``None``.
+
+        :param app: FastAPI application instance holding ``app.state``.
+        """
+        app.state.rate_limiter = None
+        app.state.rate_limiter_config = None
+        app.state.idempotency_store = None
+        app.state.idempotency_store_config = None
+        app.state.reranker = None
+
     @asynccontextmanager
     async def lifespan(self, app: FastAPI):
         """
@@ -136,10 +149,7 @@ class Server:
         :return: Asynchronous context manager managing application lifespan.
         """
         app.state.db_pool = None
-        app.state.rate_limiter = None
-        app.state.rate_limiter_config = None
-        app.state.idempotency_store = None
-        app.state.idempotency_store_config = None
+        self._reset_rag_app_state(app)
         tracer_provider = None
         try:
             # Initialize OpenTelemetry TracerProvider
@@ -187,6 +197,7 @@ class Server:
                     self.log.info("cache_closed cache=semantic")
             await self._close_state_client(app, "rate_limiter", "rate_limiter_config")
             await self._close_state_client(app, "idempotency_store", "idempotency_store_config")
+            self._reset_rag_app_state(app)
             if tracer_provider is not None:
                 tracer_provider.shutdown()
             self.log.info("api_shutdown_completed")

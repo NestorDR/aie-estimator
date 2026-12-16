@@ -1,6 +1,6 @@
 :: backend/auto/lint.cmd
 :: Purpose: Preview and apply Ruff lint fixes using the version pinned in uv.lock.
-:: Usage: auto\lint.cmd (run from the backend directory)
+:: Usage: auto\lint (run from the backend directory)
 
 @echo off
 cls

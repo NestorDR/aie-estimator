@@ -16,13 +16,14 @@ from aie_estimator.api.rag.rate_limiting import RateLimiter
 from aie_estimator.dependencies import (
     get_embedder,
     get_rate_limiter,
+    get_reranker,
     get_settings,
     get_vector_store_repository,
 )
 from aie_estimator.foundation.persistence.repositories.vector_store import ChunkMatch
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
-from tests.conftest import make_search_doubles
+from tests.conftest import StubReranker, make_search_doubles
 
 _URL: Final[str] = "/api/v1/retrieval/search"
 _LEGACY_SEARCH_URL: Final[str] = "/api/v1/search"
@@ -35,6 +36,7 @@ def _build_client(
     estimate_key: str | None = "est-valid-key",
     retrieval_limit: int = 120,
     limiter: RateLimiter | None = None,
+    reranker: Any = None,
 ) -> Iterator[TestClient]:
     """
     Yield a ``TestClient`` configured with isolated retrieval security and in-memory rate limiting.
@@ -72,6 +74,8 @@ def _build_client(
     app.dependency_overrides[get_embedder] = lambda: embedder
     app.dependency_overrides[get_vector_store_repository] = lambda: repository
     app.dependency_overrides[get_rate_limiter] = lambda: active_limiter
+    if reranker is not None:
+        app.dependency_overrides[get_reranker] = lambda: reranker
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -164,3 +168,24 @@ def test_legacy_unauthenticated_search_route_remains_operational() -> None:
 
     assert response.status_code == 200
     assert response.json()["results"][0]["chunk_id"] == 11
+
+
+def test_retrieval_search_supports_rerank_override() -> None:
+    """
+    GIVEN a valid RETRIEVAL_API_KEY and StubReranker wired via get_reranker
+    WHEN POST /api/v1/retrieval/search is called with rerank=True
+    THEN HTTP 200 returns reranked=True, non-negative rerank_time_ms, and populated rerank_score.
+    """
+    stub = StubReranker(scores_by_substring={"OAuth2": 4.75})
+    with _build_client(reranker=stub) as client:
+        response = client.post(
+            _URL,
+            headers={"X-API-Key": "ret-valid-key"},
+            json={"query": "OAuth2 SSO module", "k": 3, "rerank": True},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reranked"] is True
+    assert body["rerank_time_ms"] >= 0
+    assert body["results"][0]["rerank_score"] == pytest.approx(4.75)

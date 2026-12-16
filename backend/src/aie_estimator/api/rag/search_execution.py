@@ -64,10 +64,12 @@ async def execute_search(
     filter_count = len(filter_fields)
     has_filters = filter_count > 0
     effective_iterative_scan = retriever.iterative_scan if has_filters else "off"
+    effective_rerank = retriever.reranker_enabled if request.rerank is None else request.rerank
 
     with _TRACER.start_as_current_span("rag.search") as span:
         span.set_attribute("search.mode", request.mode)
         span.set_attribute("search.k", request.k)
+        span.set_attribute("search.rerank", effective_rerank)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
         span.set_attribute("search.ef_search", retriever.ef_search)
@@ -80,6 +82,7 @@ async def execute_search(
             "search_query_started",
             mode=request.mode,
             k=request.k,
+            rerank=effective_rerank,
             query_length=query_length,
             has_filters=has_filters,
             filter_count=filter_count,
@@ -94,10 +97,11 @@ async def execute_search(
                 filters=request.filters,
                 distance_threshold=request.distance_threshold,
                 max_chunks_per_budget=request.max_chunks_per_budget,
+                rerank=request.rerank,
             )
         except RetrieverUnavailableError as e:
-            # Expected unconfigured state (OPENAI_API_KEY unset): log reason without recording an error exception on the span.
-            log.error("search_query_failed", mode=request.mode, reason="embedder_unavailable", k=request.k)
+            # Expected unconfigured state (OPENAI_API_KEY or reranker unset): log reason without recording a span exception.
+            log.error("search_query_failed", mode=request.mode, reason=e.reason, k=request.k)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(e),
@@ -123,15 +127,18 @@ async def execute_search(
         span.set_attribute("search.time_ms", response.search_time_ms)
         span.set_attribute("search.embedding_time_ms", response.embedding_time_ms)
         span.set_attribute("search.db_time_ms", response.db_time_ms)
+        span.set_attribute("search.rerank_time_ms", response.rerank_time_ms)
         span.set_attribute("search.low_confidence", response.low_confidence)
         log.info(
             "search_query_completed",
             mode=response.mode,
             k=response.k,
+            rerank=effective_rerank,
             results_count=len(response.results),
             search_time_ms=response.search_time_ms,
             embedding_time_ms=response.embedding_time_ms,
             db_time_ms=response.db_time_ms,
+            rerank_time_ms=response.rerank_time_ms,
             low_confidence=response.low_confidence,
             has_filters=has_filters,
             filter_count=filter_count,

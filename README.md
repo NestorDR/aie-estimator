@@ -88,7 +88,7 @@ aie-estimator/
 │   ├── evals/                          # Golden Dataset and Family 1-3 LLM evaluation harness
 │   │   └── stress/                     # Synthetic 20-turn stress test scenarios and async runner for CAG
 │   │       └── REPORT.md               # Stress test results and metrics
-│   ├── scripts/                        # Standalone CLI utilities (compare.py, compare_chunkers.py, query_examples.py, eval_hybrid_search.py)
+│   ├── scripts/                        # Standalone CLI utilities 
 │   ├── src/
 │   │   └── aie_estimator/
 │   │       ├── __init__.py
@@ -199,7 +199,7 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
 | `POST` | `/api/v1/embeddings/ingest` | Transactional: chunks a historical budget (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds chunks, persists `documents` + `chunks` atomically in PostgreSQL + `pgvector`, and returns `409 Conflict` on duplicate `source_path` (see [RAG Embedding](docs/rag-embedding.md)) |
-| `POST` | `/api/v1/search` | Embeds a natural-language query and returns up to `k` (`1..50`) diversified chunks in `"vector"` (cosine `<=>`) or `"hybrid"` (vector + English full-text RRF) mode with cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, and HNSW iterative scan in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
+| `POST` | `/api/v1/search` | Embeds a natural-language query and returns up to `k` (`1..50`) diversified chunks in `"vector"` (cosine `<=>`) or `"hybrid"` (vector + English full-text RRF) mode with optional cross-encoder reranking (`rerank`), cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, and HNSW iterative scan in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
 | `POST` | `/api/v1/retrieval/search` | Authenticated (`RETRIEVAL_API_KEY`) and rate-limited (`120/min`) semantic/hybrid chunk retrieval isolated from LLM generation (see [RAG API Security & Isolation](docs/rag-api-security.md)) |
 | `POST` | `/api/v1/estimate/from-transcript` | Authenticated (`ESTIMATE_API_KEY`), rate-limited (`10/min`), and retry-safe idempotent 5-stage RAG endpoint turning a client transcript into a citation-verified hours-based `Estimate` (see [RAG API Security & Isolation](docs/rag-api-security.md)) |
 
@@ -239,7 +239,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
 - [RAG Grounded Generation](docs/rag-grounded-generation.md): Strict `Estimate` / `AssembleResult` schemas, XML `<source>` assembly with BPE (Byte Pair Encoding) budgeting and U-pattern ordering, `SemanticRetriever.search_by_queries`, citation/coherence validation, and `RagEstimator` orchestration.
 - [RAG Query Reformulation](docs/rag-query-reformulation.md): Strict `EstimationQuery` / `ReformulationResult` contracts, versioned `query_reformulation/v1` templates, `QueryReformulator` with per-capability sub-query decomposition, conservative `SearchFilters` projection, and logged degraded rewrite fallback.
-- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search` (`"vector"` and `"hybrid"` RRF modes), cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, HNSW `iterative_scan`, [`query_examples.py`](backend/scripts/query_examples.py), [`eval_hybrid_search.py`](backend/scripts/eval_hybrid_search.py), and [live baseline output](backend/output_examples_s08.txt).
+- [RAG Semantic Search](docs/rag-search.md): `SemanticRetriever`, `POST /api/v1/search` (`"vector"` and `"hybrid"` RRF modes, optional cross-encoder reranking), cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, HNSW `iterative_scan`, [`query_examples.py`](backend/scripts/query_examples.py), [`eval_hybrid_search.py`](backend/scripts/eval_hybrid_search.py), [`verify_reranker.py`](backend/scripts/verify_reranker.py), and [live baseline output](backend/output_examples_s08.txt).
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.
