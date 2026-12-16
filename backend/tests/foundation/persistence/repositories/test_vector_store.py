@@ -520,12 +520,12 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
     assert "plainto_tsquery('english', %(query_text)s)" in sql_text
-    assert "to_tsvector('english', c.content) @@ query_ts.q" in sql_text
+    assert "to_tsvector('english', c.content) @@ query_text_search_cte.query_text_tsquery" in sql_text
     assert sql_text.count("c.embedding IS NOT NULL") == 1
     assert sql_text.count("(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s") == 1
     assert "COALESCE(v.source_path, f.source_path) AS source_path" in sql_text
     assert "COALESCE(v.document_metadata, f.document_metadata) AS document_metadata" in sql_text
-    assert "FULL OUTER JOIN fts_candidates f ON v.id = f.id" in sql_text
+    assert "FULL OUTER JOIN fts_candidates_cte f ON v.id = f.id" in sql_text
     assert "ORDER BY score DESC, v.distance ASC NULLS LAST, id ASC" in sql_text
 
     assert isinstance(params, dict)

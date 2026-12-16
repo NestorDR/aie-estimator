@@ -150,12 +150,27 @@ _SET_HNSW_SEARCH_GUCS_SQL: Final[SQL] = SQL(
 
 # plainto_tsquery('english', ...) is chosen over websearch_to_tsquery because users write plain prose, not
 # Google-style `-exclusion` / `"quotes"` operator syntax, and it never raises syntax errors on punctuation.
-# FULL OUTER JOIN + COALESCE preserves graceful fallback to vector order on 0 FTS hits and keeps FTS-only hits (distance=None).
+
+# FULL OUTER JOIN + COALESCE keeps results from both sides:
+#  1. if full-text search finds 0 matches, we still return vector results in their original order;
+#  2. if a chunk only matches full-text search, we still keep it (distance=None).
+
+# Full-text search design note:
+# - This query uses `to_tsvector('english', c.content)` matching `ix_chunks_content_fts_gin`,
+#   which was created concurrently without storing `to_tsvector('english', content)` in the table (no extra storage).
+# - When scoring with `ts_rank_cd`, PostgreSQL only recomputes/tokenizes `to_tsvector('english', c.content)`
+#   once at query time for rows that already matched `@@` (where GIN index is used); and
+#   `ROW_NUMBER() OVER (ORDER BY ...)` shares its sort key with the outer `ORDER BY`,
+#   so `to_tsvector` is recomputed only once.
+# - Trade-off: the expression index is negligible for a small/medium corpus (thousands of short chunks), 
+#   whereas for a large read-heavy corpus with high-hit lexical queries, a stored `to_tsvector('english', c.content)`
+#   column + GIN index is optimal because it avoids re-tokenizing matched rows during `ts_rank_cd` and 
+#   prevents index-expression drift (best added at table creation).
 _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
-    "WITH query_ts AS ("
-    "SELECT plainto_tsquery('english', %(query_text)s) AS q"
+    "WITH query_text_search_cte AS ("
+    "SELECT plainto_tsquery('english', %(query_text)s) AS query_text_tsquery"
     "), "
-    "vector_candidates AS ("
+    "vector_candidates_cte AS ("
     "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
     "c.chunk_type, c.content, c.metadata, "
     "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance, "
@@ -166,17 +181,17 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC "
     "LIMIT %(candidate_limit)s"
     "), "
-    "fts_candidates AS ("
+    "fts_candidates_cte AS ("
     "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
     "c.chunk_type, c.content, c.metadata, "
     "ROW_NUMBER() OVER ("
-    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_ts.q) DESC, c.id ASC"
+    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_text_search_cte.query_text_tsquery) DESC, c.id ASC"
     ") AS fts_rank "
     "FROM {chunks_table} c "
     "INNER JOIN {documents_table} d ON d.id = c.document_id "
-    "CROSS JOIN query_ts "
+    "CROSS JOIN query_text_search_cte "
     "WHERE {fts_where} "
-    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_ts.q) DESC, c.id ASC "
+    "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_text_search_cte.query_text_tsquery) DESC, c.id ASC "
     "LIMIT %(candidate_limit)s"
     ") "
     "SELECT "
@@ -189,8 +204,8 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "COALESCE(v.metadata, f.metadata) AS metadata, "
     "v.distance AS distance, "
     "(COALESCE(1.0 / (%(rrf_k)s + v.vec_rank), 0.0) + COALESCE(1.0 / (%(rrf_k)s + f.fts_rank), 0.0))::float8 AS score "
-    "FROM vector_candidates v "
-    "FULL OUTER JOIN fts_candidates f ON v.id = f.id "
+    "FROM vector_candidates_cte v "
+    "FULL OUTER JOIN fts_candidates_cte f ON v.id = f.id "
     "ORDER BY score DESC, v.distance ASC NULLS LAST, id ASC "
     "LIMIT %(k)s;"
 )
@@ -285,7 +300,7 @@ def _build_hybrid_search_query(
     Assemble the single-CTE hybrid vector + English full-text RRF query and shared filter params.
 
     :param filters: Optional validated metadata filters applied identically to both CTE legs.
-    :param distance_threshold: Optional maximum cosine distance cutoff applied only to ``vector_candidates``.
+    :param distance_threshold: Optional maximum cosine distance cutoff applied only to ``vector_candidates_cte``.
 
     :return: Tuple of ``(composed_sql, filter_params)`` where ``filter_params`` binds shared filters.
     """
@@ -296,7 +311,7 @@ def _build_hybrid_search_query(
         vector_predicates.append(_DISTANCE_THRESHOLD_PREDICATE_SQL)
     vector_where = SQL(" AND ").join(vector_predicates)
     # Expression to_tsvector('english', c.content) must match ix_chunks_content_fts_gin so PostgreSQL selects GIN.
-    fts_where = SQL(" AND ").join([SQL("to_tsvector('english', c.content) @@ query_ts.q"), *filter_predicates])
+    fts_where = SQL(" AND ").join([SQL("to_tsvector('english', c.content) @@ query_text_search_cte.query_text_tsquery"), *filter_predicates])
     composed = _HYBRID_SEARCH_TEMPLATE_SQL.format(
         chunks_table=CHUNKS_TABLE,
         documents_table=DOCUMENTS_TABLE,

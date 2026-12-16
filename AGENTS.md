@@ -63,6 +63,7 @@ Always apply good software engineering practices: **KISS, YAGNI, DRY, SOLID, ACI
 
 ## 5. Developer Workflows and CLI Commands
 - **Forbidden Commands**:
+  - Never run `auto/*.cmd` or `backend/auto/*.cmd`.
   - Never install, add, upgrade, or remove libraries (e.g., `uv add`, `uv remove`, `uv pip install`, `pip install`) on your own. Stop and ask the user to approve the installation. In the request, give the following:
     - The package name and the version constraint, if one is needed.
     - The reason the dependency is required.
