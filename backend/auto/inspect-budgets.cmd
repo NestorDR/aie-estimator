@@ -20,7 +20,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_inspect
 :: CLEANED BUDGET JSON INSPECTOR
 :: Entrypoint: uv run python -m aie_estimator.ingestion.inspect_budgets
 ::

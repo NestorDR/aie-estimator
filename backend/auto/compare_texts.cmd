@@ -18,7 +18,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_compare
 :: COSINE SIMILARITY CLI WRAPPER
 :: Entrypoint: uv run python scripts/compare.py
 ::

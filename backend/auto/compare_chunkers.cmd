@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_compare_chunkers
 :: CHUNKING STRATEGY COMPARISON CLI WRAPPER
 :: Entrypoint: uv run python scripts/compare_chunkers.py
 ::

@@ -21,7 +21,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_eval
 :: EVALUATION HARNESS
 :: Entrypoint: uv run python -m evals.run
 ::

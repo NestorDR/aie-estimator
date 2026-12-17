@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_stress
 :: STRESS EVALUATION HARNESS
 :: Entrypoint: uv run python -m evals.stress.run
 ::

@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_trace_transcript
 :: RAW TRANSCRIPT LIVE RAG TRACE CLI WRAPPER
 :: Entrypoint: uv run python scripts/trace_transcript.py
 ::

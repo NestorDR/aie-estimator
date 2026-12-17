@@ -89,10 +89,16 @@ Side-by-side `"vector"` vs. `"hybrid"` comparison ([`eval_hybrid_search.py`](../
 uv --directory backend run python scripts/eval_hybrid_search.py --k 5
 ```
 
-Pre-flight cross-encoder reranker sanity check ([`verify_reranker.py`](../backend/scripts/verify_reranker.py), exits `0` when relevant outscores irrelevant, `1` on load/score error, `2` on ranking failure):
+Pre-flight cross-encoder reranker sanity check ([`verify_reranker_s10.py`](../backend/scripts/verify_reranker_s10.py), exits `0` when relevant outscores irrelevant, `1` on load/score error, `2` on ranking failure):
 
 ```bash
-uv --directory backend run python scripts/verify_reranker.py
+uv --directory backend run python scripts/verify_reranker_s10.py
+```
+
+In-process A/B/C/D retrieval and cross-encoder reranking benchmark ([`eval_reranking_s10.py`](../backend/scripts/eval_reranking_s10.py)) over the 5-query golden set ([`golden_retrieval_s10.json`](../backend/data/samples/golden_retrieval_s10.json)):
+
+```bash
+uv --directory backend run python scripts/eval_reranking_s10.py
 ```
 
 ---

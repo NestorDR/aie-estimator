@@ -49,8 +49,12 @@ auto\eval_hybrid_search.cmd --k 5
 # or: uv run python scripts/eval_hybrid_search.py --k 5
 
 # Verify local cross-encoder reranker model loading and sanity-pair ranking
-auto\verify_reranker.cmd
-# or: uv run python scripts/verify_reranker.py
+auto\verify_reranker_s10.cmd
+# or: uv run python scripts/verify_reranker_s10.py
+
+# Benchmark vector vs. hybrid retrieval with and without cross-encoder reranking (A/B/C/D)
+auto\eval_reranking_s10.cmd --runs 3 --k 5
+# or: uv run python scripts/eval_reranking_s10.py --runs 3 --k 5
 ```
 
 ## Code Quality & Tests

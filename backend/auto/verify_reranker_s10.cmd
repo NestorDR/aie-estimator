@@ -1,6 +1,7 @@
-:: auto/verify_reranker.cmd
+:: auto/verify_reranker_s10.cmd
 :: Purpose: Verify local cross-encoder reranker model loading and sanity-pair ranking
-:: Usage: auto\verify_reranker
+:: Usage: auto\verify_reranker_s10
+::        auto\verify_reranker_s10.cmd
 @echo off
 
 :: setlocal preserves the original environment variables; endlocal restores them before exit
@@ -18,7 +19,8 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-uv run python scripts/verify_reranker.py || goto command_failed
+:: CROSS-ENCODER RERANKER PRE-FLIGHT CLI WRAPPER
+uv run python scripts/verify_reranker_s10.py || goto command_failed
 
 echo [SUCCESS] Cross-encoder reranker verification completed.>&2
 echo !DATE! !TIME!>&2

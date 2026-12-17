@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_migrate
 :: DATABASE MIGRATION RUNNER
 :: Entrypoint: uv run python -m aie_estimator.foundation.persistence.migrate
 ::

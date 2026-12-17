@@ -1,4 +1,4 @@
-# scripts/verify_reranker.py
+# scripts/verify_reranker_s10.py
 """
 Standalone pre-flight CLI verifying local cross-encoder reranker loading and ranking.
 

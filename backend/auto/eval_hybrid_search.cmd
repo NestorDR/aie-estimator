@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_eval_hybrid_search
 :: HYBRID SEARCH EVALUATION CLI WRAPPER
 :: Entrypoint: uv run python scripts/eval_hybrid_search.py
 ::

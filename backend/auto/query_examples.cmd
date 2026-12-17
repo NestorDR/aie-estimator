@@ -19,7 +19,6 @@ if /i not "!CURRENT_DIR!"=="!PROJECT_ROOT!" (
     goto end
 )
 
-:run_query_examples
 :: SEMANTIC SEARCH VERIFICATION CLI WRAPPER
 :: Entrypoint: uv run python scripts/query_examples.py
 ::

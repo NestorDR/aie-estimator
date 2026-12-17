@@ -1,5 +1,5 @@
-# tests/scripts/test_verify_reranker.py
-"""Offline unit tests for the ``scripts/verify_reranker.py`` pre-flight verification CLI."""
+# tests/scripts/test_verify_reranker_s10.py
+"""Offline unit tests for the ``scripts/verify_reranker_s10.py`` pre-flight verification CLI."""
 
 # --- Python Standard Library ---
 from unittest.mock import patch
@@ -9,16 +9,16 @@ import pytest
 
 # --- App modules ---
 from aie_estimator.settings import Environment, Settings
-from scripts import verify_reranker
+from scripts import verify_reranker_s10
 from tests.conftest import StubReranker, install_fake_sentence_transformers
 
 
-def test_verify_reranker_exits_zero_and_prints_scores_when_relevant_wins(
+def test_verify_reranker_s10_exits_zero_and_prints_scores_when_relevant_wins(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
     GIVEN a reranker returning a strictly higher score for the relevant document
-    WHEN scripts/verify_reranker.py main() runs
+    WHEN scripts/verify_reranker_s10.py main() runs
     THEN exit code is 0, stdout prints model name and both scores, and stderr is empty.
 
     :param capsys: Pytest stdout/stderr capture fixture.
@@ -27,10 +27,10 @@ def test_verify_reranker_exits_zero_and_prints_scores_when_relevant_wins(
     settings = Settings(app_env=Environment.TEST, reranker_model="cross-encoder/test-model")
 
     with (
-        patch.object(verify_reranker, "Settings", return_value=settings),
-        patch.object(verify_reranker, "CrossEncoderReranker", return_value=stub),
+        patch.object(verify_reranker_s10, "Settings", return_value=settings),
+        patch.object(verify_reranker_s10, "CrossEncoderReranker", return_value=stub),
     ):
-        exit_code = verify_reranker.main()
+        exit_code = verify_reranker_s10.main()
 
     captured = capsys.readouterr()
     assert exit_code == 0
@@ -48,13 +48,13 @@ def test_verify_reranker_exits_zero_and_prints_scores_when_relevant_wins(
     ],
     ids=["relevant-lower", "equal-scores"],
 )
-def test_verify_reranker_exits_two_when_relevant_does_not_outscore_irrelevant(
+def test_verify_reranker_s10_exits_two_when_relevant_does_not_outscore_irrelevant(
     scores: list[float],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
     GIVEN a reranker returning relevant_score <= irrelevant_score
-    WHEN scripts/verify_reranker.py main() runs
+    WHEN scripts/verify_reranker_s10.py main() runs
     THEN exit code is 2, diagnostic details print to stderr, and stdout is empty.
 
     :param scores: Pair of ``[relevant_score, irrelevant_score]`` violating strict ordering.
@@ -65,10 +65,10 @@ def test_verify_reranker_exits_two_when_relevant_does_not_outscore_irrelevant(
     capsys.readouterr()
 
     with (
-        patch.object(verify_reranker, "Settings", return_value=settings),
-        patch.object(verify_reranker, "CrossEncoderReranker", return_value=stub),
+        patch.object(verify_reranker_s10, "Settings", return_value=settings),
+        patch.object(verify_reranker_s10, "CrossEncoderReranker", return_value=stub),
     ):
-        exit_code = verify_reranker.main()
+        exit_code = verify_reranker_s10.main()
 
     captured = capsys.readouterr()
     assert exit_code == 2
@@ -85,14 +85,14 @@ def test_verify_reranker_exits_two_when_relevant_does_not_outscore_irrelevant(
     ],
     ids=["load-or-score-exception", "unexpected-score-count"],
 )
-def test_verify_reranker_exits_one_on_load_or_scoring_failure(
+def test_verify_reranker_s10_exits_one_on_load_or_scoring_failure(
     stub: StubReranker,
     match_text: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
     GIVEN a reranker raising an exception or returning an invalid score count
-    WHEN scripts/verify_reranker.py main() runs
+    WHEN scripts/verify_reranker_s10.py main() runs
     THEN exit code is 1, diagnostic details print to stderr, and stdout is empty.
 
     :param stub: Failing stub reranker.
@@ -103,10 +103,10 @@ def test_verify_reranker_exits_one_on_load_or_scoring_failure(
     capsys.readouterr()
 
     with (
-        patch.object(verify_reranker, "Settings", return_value=settings),
-        patch.object(verify_reranker, "CrossEncoderReranker", return_value=stub),
+        patch.object(verify_reranker_s10, "Settings", return_value=settings),
+        patch.object(verify_reranker_s10, "CrossEncoderReranker", return_value=stub),
     ):
-        exit_code = verify_reranker.main()
+        exit_code = verify_reranker_s10.main()
 
     captured = capsys.readouterr()
     assert exit_code == 1
@@ -114,13 +114,13 @@ def test_verify_reranker_exits_one_on_load_or_scoring_failure(
     assert match_text in captured.err
 
 
-def test_verify_reranker_uses_settings_model_when_reranker_not_injected(
+def test_verify_reranker_s10_uses_settings_model_when_reranker_not_injected(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """
     GIVEN RERANKER_MODEL set in environment and an offline sentence_transformers stub
-    WHEN scripts/verify_reranker.py main() runs without mocking CrossEncoderReranker
+    WHEN scripts/verify_reranker_s10.py main() runs without mocking CrossEncoderReranker
     THEN Settings().reranker_model is passed to CrossEncoderReranker and exit code is 0.
 
     :param monkeypatch: Pytest monkeypatch fixture.
@@ -132,8 +132,8 @@ def test_verify_reranker_uses_settings_model_when_reranker_not_injected(
     )
     monkeypatch.setenv("RERANKER_MODEL", "custom/offline-check-model")
 
-    with patch.object(verify_reranker, "Settings", return_value=Settings(app_env=Environment.TEST)):
-        exit_code = verify_reranker.main()
+    with patch.object(verify_reranker_s10, "Settings", return_value=Settings(app_env=Environment.TEST)):
+        exit_code = verify_reranker_s10.main()
 
     captured = capsys.readouterr()
     assert exit_code == 0
