@@ -25,21 +25,23 @@ AIE Estimator processes software project descriptions and domain parameters (`pr
 
 ```mermaid
 flowchart TD
-    IngestClient(["Client / query_examples.py"]) -->|"POST /api/v1/embeddings/ingest"| IngestRouter["FastAPI Embeddings Router + DI"]
-    IngestRouter --> Ingestor["RagIngestor (Duplicate Pre-Check)"]
-    Ingestor -->|"Duplicate source_path"| Conflict(["409 Conflict (document_id)"])
-    Ingestor -->|"New document"| Chunker["Chunker Registry (6 Strategies)"]
-    Chunker --> EmbedBatch["OpenAIEmbedder.embed_many (1536d)"]
-    EmbedBatch --> AtomicWrite["VectorStoreRepository (Single TX: documents + chunks)"]
-    AtomicWrite --> PgVector[("PostgreSQL 17 + pgvector")]
-    AtomicWrite --> IngestDone(["200 OK (document_id, chunks_created)"])
+    IngestClient(["Client"]) -->|"POST /api/v1/embeddings/ingest"| Ingestor["RagIngestor (Dedup + 6 Chunkers)"]
+    Ingestor -->|"Duplicate source_path"| Conflict(["409 Conflict"])
+    Ingestor -->|"New document"| EmbedBatch["OpenAIEmbedder.embed_many (1536d)"]
+    EmbedBatch --> PgVector[("PostgreSQL 17 + pgvector (HNSW + FTS GIN)")]
+    PgVector --> IngestDone(["200 OK (document_id, chunks_created)"])
 
-    SearchClient(["Client / query_examples.py / eval_hybrid_search.py"]) -->|"POST /api/v1/search"| SearchRouter["FastAPI Search Router + DI"]
-    SearchRouter --> Retriever["SemanticRetriever"]
-    Retriever --> EmbedQuery["OpenAIEmbedder.embed_one (1536d)"]
-    EmbedQuery --> CosineScan["VectorStoreRepository (vector <=> or hybrid FTS + RRF)"]
-    PgVector --> CosineScan
-    CosineScan --> SearchDone(["200 OK (Top-k SearchResult)"])
+    SearchClient(["Client"]) -->|"POST /api/v1/search or /api/v1/retrieval/search"| Retriever["SemanticRetriever (Threshold + Filters)"]
+    EstimateClient(["Client"]) -->|"POST /api/v1/estimate/from-transcript (API Key, Rate Limit, Idempotency)"| Reformulator["QueryReformulator (Sub-Queries + SearchFilters)"]
+    Reformulator --> Retriever
+
+    Retriever --> EmbedQuery["OpenAIEmbedder (1536d)"]
+    EmbedQuery --> VectorRepo["VectorStoreRepository (vector <=> or hybrid FTS + RRF)"]
+    PgVector --> VectorRepo
+    VectorRepo --> Rerank["Optional CrossEncoderReranker (Top-50 to Top-k) + Diversity Cap"]
+    Rerank -->|"Search routes"| SearchDone(["200 OK (SearchResponse, low_confidence)"])
+    Rerank -->|"Estimate route"| Estimator["RagEstimator (XML Context -> LLM -> Citation Validation)"]
+    Estimator --> EstimateDone(["200 OK (Grounded Estimate)"])
 ```
 
 ### Vector Store & Persistence Design Decisions
