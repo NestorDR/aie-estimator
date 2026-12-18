@@ -29,9 +29,13 @@ from aie_estimator.schemas.estimations import (
 from aie_estimator.schemas.query_reformulation import EstimationQuery
 from aie_estimator.generation.conversation.models import Message, ProjectMetadata
 from aie_estimator.generation.conversation.tier_resolver import Tier
-from aie_estimator.settings import get_settings
+from aie_estimator.settings import DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES, get_settings
 
 _BASE_DIR: Final[Path] = Path(__file__).resolve().parent
+_QUERY_TRANSFORM_TEMPLATES: Final[dict[str, str]] = {
+    "expansion": "query_transform/v1/expand_system.j2",
+    "decomposition": "query_transform/v1/decompose_system.j2",
+}
 
 _ENV: Final[Environment] = Environment(
     loader=FileSystemLoader(_BASE_DIR),
@@ -254,5 +258,33 @@ def render_rag_estimation_prompt(
         context_block=context_block,
         correction_feedback=correction_feedback,
     )
+    return system, user
+
+
+def render_query_transform_prompt(
+    *,
+    strategy: str,
+    query: str,
+    max_subqueries: int = DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES,
+) -> tuple[str, str]:
+    """
+    Render system and user prompts for bounded search query transformation.
+
+    :param strategy: Transformation mode (``"expansion"`` or ``"decomposition"``).
+    :param query: Raw natural-language search query to rewrite or decompose.
+    :param max_subqueries: Maximum number of sub-queries the LLM may emit.
+
+    :return: Tuple of ``(system_prompt, user_prompt)`` ready for structured LLM dispatch.
+    :raises ValueError: If ``strategy`` is not ``"expansion"`` or ``"decomposition"``.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for ``query_transform/v1`` do not exist.
+    :raises jinja2.exceptions.UndefinedError: If required context parameters are missing during rendering.
+    """
+    system_template = _QUERY_TRANSFORM_TEMPLATES.get(strategy)
+    if system_template is None:
+        raise ValueError(
+            f"Unsupported query transform strategy '{strategy}'. Expected 'expansion' or 'decomposition'."
+        )
+    system = _ENV.get_template(system_template).render(max_subqueries=max_subqueries)
+    user = _ENV.get_template("query_transform/v1/user.j2").render(query=query)
     return system, user
 

@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, status
 
 # --- App modules ---
 from aie_estimator.api.rag.search_execution import execute_search
-from aie_estimator.dependencies import get_semantic_retriever, get_settings
+from aie_estimator.dependencies import get_query_transformer, get_semantic_retriever, get_settings
+from aie_estimator.generation.rag.query_transform import QueryTransformer
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.search import SearchRequest, SearchResponse
 from aie_estimator.settings import Settings
@@ -34,16 +35,23 @@ async def search_chunks(
     request: SearchRequest,
     retriever: SemanticRetriever = Depends(get_semantic_retriever),
     settings: Settings = Depends(get_settings),
+    query_transformer: QueryTransformer | None = Depends(get_query_transformer),
 ) -> SearchResponse:
     """
     Return the top-``k`` chunks matching ``request.query`` via ``request.mode``.
 
     :param request: Validated search request containing ``query``, ``k``, ``mode``, and optional ``filters``.
     :param retriever: ``SemanticRetriever`` wired via FastAPI DI (Dependency Injection).
-    :param settings: Application settings providing the embedding model name.
+    :param settings: Application settings providing embedding and query transformation defaults.
+    :param query_transformer: Optional ``QueryTransformer`` wired via FastAPI DI (``None`` without chat LLM keys).
 
     :return: ``SearchResponse`` with ranked ``SearchResult`` items (empty list if corpus is empty).
     :raises HTTPException: 503 if DB/embedder is unavailable or rate-limited, 502 on
         upstream provider API errors, 500 on unexpected failures.
     """
-    return await execute_search(request=request, retriever=retriever, settings=settings)
+    return await execute_search(
+        request=request,
+        retriever=retriever,
+        settings=settings,
+        query_transformer=query_transformer,
+    )

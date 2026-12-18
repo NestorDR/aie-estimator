@@ -5,6 +5,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Final
+from unittest.mock import AsyncMock
 
 # --- Third Party Libraries ---
 from fastapi.testclient import TestClient
@@ -15,12 +16,17 @@ import pytest
 from aie_estimator.api.rag.rate_limiting import RateLimiter
 from aie_estimator.dependencies import (
     get_embedder,
+    get_query_transformer,
     get_rate_limiter,
     get_reranker,
     get_settings,
     get_vector_store_repository,
 )
-from aie_estimator.foundation.persistence.repositories.vector_store import ChunkMatch
+from aie_estimator.foundation.persistence.repositories.vector_store import (
+    EMBEDDING_DIMENSIONS,
+    ChunkMatch,
+)
+from aie_estimator.generation.rag.query_transform import QueryTransformResult, QueryTransformer
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
 from tests.conftest import StubReranker, make_search_doubles
@@ -37,6 +43,7 @@ def _build_client(
     retrieval_limit: int = 120,
     limiter: RateLimiter | None = None,
     reranker: Any = None,
+    query_transformer: Any = None,
 ) -> Iterator[TestClient]:
     """
     Yield a ``TestClient`` configured with isolated retrieval security and in-memory rate limiting.
@@ -74,6 +81,7 @@ def _build_client(
     app.dependency_overrides[get_embedder] = lambda: embedder
     app.dependency_overrides[get_vector_store_repository] = lambda: repository
     app.dependency_overrides[get_rate_limiter] = lambda: active_limiter
+    app.dependency_overrides[get_query_transformer] = lambda: query_transformer
     if reranker is not None:
         app.dependency_overrides[get_reranker] = lambda: reranker
     with TestClient(app) as client:
@@ -189,3 +197,38 @@ def test_retrieval_search_supports_rerank_override() -> None:
     assert body["reranked"] is True
     assert body["rerank_time_ms"] >= 0
     assert body["results"][0]["rerank_score"] == pytest.approx(4.75)
+
+
+def test_retrieval_search_supports_transform_override() -> None:
+    """
+    GIVEN a valid RETRIEVAL_API_KEY and a configured QueryTransformer
+    WHEN POST /api/v1/retrieval/search is called with transform=True
+    THEN HTTP 200 returns transform_technique_used, sub_queries, transform_time_ms, and fused results.
+    """
+    stub_transformer = AsyncMock(spec=QueryTransformer)
+    stub_transformer.transform = AsyncMock(
+        return_value=QueryTransformResult(
+            technique="expansion",
+            sub_queries=["enterprise OAuth2 SSO", "single sign-on identity portal"],
+            transform_time_ms=9,
+        )
+    )
+    with _build_client(query_transformer=stub_transformer) as client:
+        app = client.app
+        # Provide embed_many for multi-query embedding on the existing mocked embedder.
+        embedder_override = app.dependency_overrides[get_embedder]()  # type: ignore[union-attr]
+        embedder_override.embed_many = AsyncMock(
+            return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+        )
+        response = client.post(
+            _URL,
+            headers={"X-API-Key": "ret-valid-key"},
+            json={"query": "Estimate enterprise OAuth2 SSO portal cost", "k": 3, "transform": True},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["transform_technique_used"] == "expansion"
+    assert body["sub_queries"] == ["enterprise OAuth2 SSO", "single sign-on identity portal"]
+    assert body["transform_time_ms"] == 9
+    assert body["results"][0]["chunk_id"] == 11

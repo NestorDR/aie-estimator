@@ -42,6 +42,7 @@ from aie_estimator.dependencies.rag_dependencies import (
     get_embedder as get_embedder,
     get_idempotency_store as get_idempotency_store,
     get_query_reformulator as get_query_reformulator,
+    get_query_transformer as get_query_transformer,
     get_rag_estimator as get_rag_estimator,
     get_rag_ingestor as get_rag_ingestor,
     get_rate_limiter as get_rate_limiter,

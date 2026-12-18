@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 # --- Third Party Libraries ---
 from anthropic import AsyncAnthropic
 from fastapi import FastAPI, Request
+from pydantic import SecretStr
 import pytest
 
 # --- App modules ---
@@ -21,6 +22,7 @@ from aie_estimator.api.rag.rate_limiting import RateLimiter
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry,
     get_idempotency_store,
+    get_query_transformer,
     get_rag_estimator,
     get_rag_ingestor,
     get_rate_limiter,
@@ -35,6 +37,7 @@ from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
+from aie_estimator.generation.rag.query_transform import QueryTransformer
 from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.settings import Environment, Settings
@@ -300,3 +303,45 @@ async def test_rate_limit_dependencies_forward_scope_identifier_and_limit() -> N
 
     await require_estimate_rate_limit(request=request, limiter=limiter, settings=settings)
     limiter.check.assert_awaited_with(scope="estimate", identifier="caller-key-1", limit=15)
+
+
+def test_get_query_transformer_di_gating() -> None:
+    """
+    GIVEN Settings with no chat LLM keys, blank key, or a valid provider key
+    WHEN get_query_transformer is invoked
+    THEN it returns None when credentials are unset/blank and a configured QueryTransformer when a key is present.
+    """
+    no_keys_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=None,
+        anthropic_api_key=None,
+        gemini_api_key=None,
+        mistral_api_key=None,
+        scaleway_api_key=None,
+        nebius_api_key=None,
+    )
+    assert get_query_transformer(settings=no_keys_settings) is None
+
+    blank_key_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=SecretStr("   "),
+        anthropic_api_key=None,
+        gemini_api_key=None,
+        mistral_api_key=None,
+        scaleway_api_key=None,
+        nebius_api_key=None,
+    )
+    assert get_query_transformer(settings=blank_key_settings) is None
+
+    configured_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=SecretStr("sk-test-key"),
+        query_transform_model="reasoner-deep",
+        query_transform_max_tokens=2048,
+        query_transform_max_subqueries=3,
+    )
+    transformer = get_query_transformer(settings=configured_settings)
+    assert isinstance(transformer, QueryTransformer)
+    assert transformer.model == "reasoner-deep"
+    assert transformer.max_tokens == 2048
+    assert transformer.max_subqueries == 3

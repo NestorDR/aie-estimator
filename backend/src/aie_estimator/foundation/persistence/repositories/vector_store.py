@@ -137,14 +137,19 @@ _SET_HNSW_SEARCH_GUCS_SQL: Final[SQL] = SQL(
     "set_config('hnsw.iterative_scan', %(iterative_scan)s, true);"
 )
 
-# plainto_tsquery('english', ...) is chosen over websearch_to_tsquery because users write plain prose, not
-# Google-style `-exclusion` / `"quotes"` operator syntax, and it never raises syntax errors on punctuation.
+# HYBRID SEARCH DESIGN NOTES:
+# The hybrid search query uses a single CTE with two legs:
+# - one for vector similarity (semantic search) and
+# - one for full-text search (keyword/lexical search), and
+# - combines their ranks using Reciprocal Rank Fusion (RRF).
 
 # FULL OUTER JOIN + COALESCE keeps results from both sides:
 #  1. if full-text search finds 0 matches, we still return vector results in their original order;
 #  2. if a chunk only matches full-text search, we still keep it (distance=None).
 
 # Full-text search design note:
+# - plainto_tsquery('english', ...) is chosen over websearch_to_tsquery because users write plain prose, not
+#   Google-style `-exclusion` / `"quotes"` operator syntax, and it never raises syntax errors on punctuation.
 # - This query uses `to_tsvector('english', c.content)` matching `ix_chunks_content_fts_gin`,
 #   which was created concurrently without storing `to_tsvector('english', content)` in the table (no extra storage).
 # - When scoring with `ts_rank_cd`, PostgreSQL only recomputes/tokenizes `to_tsvector('english', c.content)`

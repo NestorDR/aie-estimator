@@ -11,6 +11,7 @@ from aie_estimator.foundation.prompts.loader import (
     render_metadata_extraction_prompt,
     render_query_reformulation_fallback_prompt,
     render_query_reformulation_prompt,
+    render_query_transform_prompt,
     render_rag_estimation_prompt,
     render_tier_estimation_prompt,
     resolve_prompt_version,
@@ -343,6 +344,78 @@ def test_render_rag_estimation_user_template_strict_undefined() -> None:
     template = _ENV.get_template("rag_estimation/v1/user.j2")
     with pytest.raises(UndefinedError, match=r"project_brief_json"):
         template.render(context_block="", correction_feedback=None)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "expected_snippet"),
+    [
+        ("expansion", "single-intent"),
+        ("decomposition", "self-contained per-topic"),
+    ],
+    ids=["expansion", "decomposition"],
+)
+def test_render_query_transform_prompt_renders_strategies(
+    strategy: str,
+    expected_snippet: str,
+) -> None:
+    """
+    GIVEN a valid query transform strategy, non-blank query, and max_subqueries limit
+    WHEN render_query_transform_prompt is invoked
+    THEN the matching system template and user template render with max_subqueries, strict rules, and query text.
+
+    :param strategy: Transformation strategy under test.
+    :param expected_snippet: Substring confirming the expected system template loaded.
+    """
+    query = "Build a HIPAA patient portal with OAuth2 SSO and Stripe billing"
+    system_prompt, user_prompt = render_query_transform_prompt(
+        strategy=strategy,
+        query=query,
+        max_subqueries=4,
+    )
+    assert expected_snippet in system_prompt
+    assert "4" in system_prompt
+    assert "Never invent" in system_prompt
+    assert "<search_query>" in user_prompt
+    assert query in user_prompt
+
+
+@pytest.mark.parametrize("bad_strategy", ["passthrough", "unknown", ""], ids=["passthrough", "unknown", "empty"])
+def test_render_query_transform_prompt_rejects_unsupported_strategy(bad_strategy: str) -> None:
+    """
+    GIVEN an unsupported query transform strategy
+    WHEN render_query_transform_prompt is invoked
+    THEN ValueError is raised.
+
+    :param bad_strategy: Invalid or non-LLM strategy name.
+    """
+    with pytest.raises(ValueError, match=r"Unsupported query transform strategy"):
+        render_query_transform_prompt(strategy=bad_strategy, query="OAuth2 gateway")
+
+
+@pytest.mark.parametrize(
+    ("template_path", "missing_var"),
+    [
+        ("query_transform/v1/user.j2", "query"),
+        ("query_transform/v1/expand_system.j2", "max_subqueries"),
+        ("query_transform/v1/decompose_system.j2", "max_subqueries"),
+    ],
+    ids=["user_missing_query", "expand_missing_max_subqueries", "decompose_missing_max_subqueries"],
+)
+def test_render_query_transform_templates_strict_undefined(
+    template_path: str,
+    missing_var: str,
+) -> None:
+    """
+    GIVEN a query_transform/v1 template rendered directly without required context variables
+    WHEN StrictUndefined evaluates the template
+    THEN UndefinedError is raised immediately.
+
+    :param template_path: Template path relative to foundation/prompts/.
+    :param missing_var: Expected missing variable name in the error message.
+    """
+    template = _ENV.get_template(template_path)
+    with pytest.raises(UndefinedError, match=missing_var):
+        template.render()
 
 
 

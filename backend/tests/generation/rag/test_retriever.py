@@ -2,6 +2,7 @@
 """Unit tests for ``SemanticRetriever`` orchestration, diversity selection, and unavailability."""
 
 # --- Python Standard Library ---
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -374,22 +375,36 @@ async def test_search_by_queries_single_query_delegates_without_embed_many() -> 
 
 
 @pytest.mark.anyio
-async def test_search_by_queries_vector_batches_dedups_best_distance_and_enforces_budget_cap() -> None:
+async def test_search_by_queries_round_robin_interleaves_topics_and_enforces_budget_cap() -> None:
     """
     GIVEN 3 sub-queries returning overlapping chunk IDs and >max_chunks_per_budget hits from doc 1
-    WHEN SemanticRetriever.search_by_queries runs in vector mode
-    THEN embed_many is called once, overlapping chunk_id keeps lowest distance, and the per-budget cap applies once across the combined list.
+    WHEN SemanticRetriever.search_by_queries runs with default fusion='round_robin'
+    THEN embed_many is called once, lookups run concurrently, round-robin preserves per-topic top slots, and budget cap applies once.
     """
     vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS, [0.3] * EMBEDDING_DIMENSIONS]
     embedder, repository = _make_retriever_doubles()
     embedder.embed_many = AsyncMock(return_value=vecs)
-    repository.search_by_cosine_distance = AsyncMock(
-        side_effect=[
-            [_make_match(10, 1, distance=0.35), _make_match(11, 1, distance=0.18)],
-            [_make_match(10, 1, distance=0.10), _make_match(12, 1, distance=0.15)],
-            [_make_match(10, 1, distance=0.45), _make_match(20, 2, distance=0.22), _make_match(21, 3, distance=0.25)],
-        ]
-    )
+
+    in_flight = 0
+    max_in_flight = 0
+    responses_by_call = [
+        [_make_match(10, 1, distance=0.35), _make_match(11, 1, distance=0.18)],
+        [_make_match(10, 1, distance=0.10), _make_match(12, 1, distance=0.15)],
+        [_make_match(10, 1, distance=0.45), _make_match(20, 2, distance=0.22), _make_match(21, 3, distance=0.25)],
+    ]
+    call_index = 0
+
+    async def _concurrent_cosine(*_args: Any, **_kwargs: Any) -> list[ChunkMatch]:
+        nonlocal in_flight, max_in_flight, call_index
+        idx = call_index
+        call_index += 1
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return responses_by_call[idx]
+
+    repository.search_by_cosine_distance = AsyncMock(side_effect=_concurrent_cosine)
     filters = SearchFilters(client_sectors=["ecommerce"])
     retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_budget=2)
 
@@ -402,23 +417,47 @@ async def test_search_by_queries_vector_batches_dedups_best_distance_and_enforce
 
     embedder.embed_many.assert_awaited_once_with(["OAuth2", "Stripe checkout", "order tracking"])
     assert repository.search_by_cosine_distance.await_count == 3
+    assert max_in_flight == 3
     assert response.query == "OAuth2 | Stripe checkout | order tracking"
     assert response.low_confidence is False
-    # Dedup best distances: 10 (0.10, doc 1), 12 (0.15, doc 1), 11 (0.18, doc 1 -> capped!), 20 (0.22, doc 2), 21 (0.25, doc 3).
-    assert [r.chunk_id for r in response.results] == [10, 12, 20, 21]
-    assert response.results[0].distance == pytest.approx(0.10)
+    # Round-robin order: [10 (doc 1), 11 (doc 1), 12 (doc 1 -> capped!), 20 (doc 2), 21 (doc 3)].
+    assert [r.chunk_id for r in response.results] == [10, 11, 20, 21]
+    assert response.results[0].distance == pytest.approx(0.35)
+    assert all(r.score is None for r in response.results)
 
 
 @pytest.mark.anyio
-async def test_search_by_queries_hybrid_dedups_by_highest_score_then_distance_and_chunk_id() -> None:
+async def test_search_by_queries_rrf_fuses_consensus_in_vector_and_hybrid_modes() -> None:
     """
-    GIVEN overlapping chunk IDs in hybrid mode with identical RRF scores and nullable distances
-    WHEN SemanticRetriever.search_by_queries runs in hybrid mode
-    THEN highest score wins, ties break by lowest non-null distance then chunk_id, and low_confidence=True when empty.
+    GIVEN multi-query rankings where consensus chunk 20 appears across sub-queries in vector and hybrid modes
+    WHEN SemanticRetriever.search_by_queries runs with fusion='rrf'
+    THEN consensus outranks one-hit spikes, best-ranked metadata is preserved, and vector SearchResult.score stays None.
     """
-    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS, [0.3] * EMBEDDING_DIMENSIONS]
     embedder, repository = _make_retriever_doubles()
     embedder.embed_many = AsyncMock(return_value=vecs)
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            [_make_match(10, 1, distance=0.10), _make_match(20, 2, distance=0.30)],
+            [_make_match(30, 3, distance=0.15), _make_match(20, 2, distance=0.20)],
+            [_make_match(40, 4, distance=0.18), _make_match(20, 2, distance=0.25)],
+        ]
+    )
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, rrf_k=60)
+
+    vector_response = await retriever.search_by_queries(
+        ["auth login", "SSO auth", "identity provider"],
+        k=4,
+        mode="vector",
+        fusion="rrf",
+    )
+
+    assert vector_response.results[0].chunk_id == 20
+    assert vector_response.results[0].distance == pytest.approx(0.20)
+    assert all(r.score is None for r in vector_response.results)
+
+    # Hybrid mode retains highest hybrid score and non-null distance when available; empty results -> low_confidence=True.
+    embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
     repository.search_hybrid = AsyncMock(
         side_effect=[
             [
@@ -431,17 +470,23 @@ async def test_search_by_queries_hybrid_dedups_by_highest_score_then_distance_an
             ],
         ]
     )
-    retriever = SemanticRetriever(repository=repository, embedder=embedder)
+    hybrid_response = await retriever.search_by_queries(
+        ["HL7 FHIR", "patient records"],
+        k=3,
+        mode="hybrid",
+        fusion="rrf",
+    )
+    assert [r.chunk_id for r in hybrid_response.results] == [30, 31, 32]
+    assert hybrid_response.results[0].score == pytest.approx(0.030)
+    assert hybrid_response.results[0].distance == pytest.approx(0.15)
 
-    response = await retriever.search_by_queries(["HL7 FHIR", "patient records"], k=3, mode="hybrid")
-
-    assert [r.chunk_id for r in response.results] == [30, 31, 32]
-    assert response.results[0].score == pytest.approx(0.030)
-    assert response.results[0].distance == pytest.approx(0.15)
-
-    # Empty hybrid results trigger low_confidence=True.
     repository.search_hybrid = AsyncMock(side_effect=[[], []])
-    empty_response = await retriever.search_by_queries(["unknown one", "unknown two"], k=3, mode="hybrid")
+    empty_response = await retriever.search_by_queries(
+        ["unknown one", "unknown two"],
+        k=3,
+        mode="hybrid",
+        fusion="rrf",
+    )
     assert empty_response.results == []
     assert empty_response.low_confidence is True
 
@@ -647,6 +692,39 @@ async def test_search_by_queries_runs_single_batched_rerank_pass_capped_to_recal
     assert response.rerank_time_ms >= 0
     assert [r.chunk_id for r in response.results] == [11, 12]
     assert [r.rerank_score for r in response.results] == pytest.approx([4.0, 2.5])
+
+
+@pytest.mark.anyio
+async def test_search_by_queries_uses_explicit_rerank_query_for_scoring_and_response() -> None:
+    """
+    GIVEN multiple sub-queries and an explicit rerank_query override
+    WHEN search_by_queries runs with rerank=True
+    THEN CrossEncoderReranker scores against rerank_query and SearchResponse.query records rerank_query.
+    """
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=vecs)
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            [_make_match(10, 1, content="auth service", distance=0.20)],
+            [_make_match(11, 2, content="jwt middleware", distance=0.25)],
+        ]
+    )
+    stub = StubReranker(scores_by_substring={"jwt": 3.0, "auth": 1.0})
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, reranker=stub)
+
+    response = await retriever.search_by_queries(
+        ["OAuth2 SSO", "JWT token auth"],
+        k=2,
+        rerank=True,
+        fusion="rrf",
+        rerank_query="How much does enterprise authentication cost",
+    )
+
+    assert len(stub.calls) == 1
+    assert stub.calls[0][0] == "How much does enterprise authentication cost"
+    assert response.query == "How much does enterprise authentication cost"
+    assert [r.chunk_id for r in response.results] == [11, 10]
 
 
 @pytest.mark.anyio

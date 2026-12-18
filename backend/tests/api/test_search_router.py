@@ -4,7 +4,7 @@
 # --- Python Standard Library ---
 from collections.abc import Generator
 from typing import Any, Final
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 # --- Third Party Libraries ---
 from fastapi.testclient import TestClient
@@ -18,14 +18,17 @@ from structlog.testing import capture_logs
 from aie_estimator.api.rag import search_execution
 from aie_estimator.dependencies import (
     get_embedder,
+    get_query_transformer,
     get_reranker,
     get_semantic_retriever,
+    get_settings,
     get_vector_store_repository,
 )
 from aie_estimator.foundation.persistence.repositories.vector_store import (
     EMBEDDING_DIMENSIONS,
     ChunkMatch,
 )
+from aie_estimator.generation.rag.query_transform import QueryTransformResult, QueryTransformer
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
@@ -42,9 +45,14 @@ def _build_client(
     repository: Any = None,
     retriever: SemanticRetriever | None = None,
     reranker: Any = None,
+    query_transformer: Any = None,
+    settings: Settings | None = None,
 ) -> Generator[TestClient]:
     """Yield a FastAPI ``TestClient`` with overridden search dependencies."""
-    app = create_app(settings=Settings(app_env=Environment.TEST))
+    resolved_settings = settings if settings is not None else Settings(app_env=Environment.TEST)
+    app = create_app(settings=resolved_settings)
+    app.dependency_overrides[get_settings] = lambda: resolved_settings
+    app.dependency_overrides[get_query_transformer] = lambda: query_transformer
     if retriever is not None:
         app.dependency_overrides[get_semantic_retriever] = lambda: retriever
     else:
@@ -238,6 +246,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "mode": "keyword"},
         {"query": "valid", "rerank": "maybe"},
         {"query": "valid", "rerank": 123},
+        {"query": "valid", "transform": "expand"},
+        {"query": "valid", "transform": 123},
         {"query": "valid", "distance_threshold": -0.1},
         {"query": "valid", "distance_threshold": 2.5},
         {"query": "valid", "max_chunks_per_budget": 0},
@@ -258,6 +268,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "unsupported-mode",
         "invalid-rerank-string",
         "invalid-rerank-int",
+        "invalid-transform-string",
+        "invalid-transform-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-budget-zero",
@@ -512,3 +524,220 @@ def test_search_returns_503_when_rerank_requested_without_reranker() -> None:
     assert "reranker" in response.json()["detail"].lower()
     failed_log = next(entry for entry in logs if entry["event"] == "search_query_failed")
     assert failed_log["reason"] == "reranker_unavailable"
+
+
+def test_search_transform_fails_open_when_query_transformer_is_none() -> None:
+    """
+    GIVEN transform=True and get_query_transformer returning None (no chat LLM keys)
+    WHEN POST /api/v1/search is called
+    THEN it logs query_transform_skipped and executes passthrough search returning HTTP 200.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=10,
+                document_id=1,
+                source_path="budgets/bud-1.json",
+                document_metadata={"budget_id": "BUD-1"},
+                chunk_type="budget_component",
+                content="OAuth2 SSO module",
+                metadata={},
+                distance=0.12,
+            )
+        ]
+    )
+
+    for client in _build_client(embedder=embedder, repository=repository, query_transformer=None):
+        with capture_logs() as logs:
+            response = client.post(_URL, json={"query": "How much does enterprise authentication cost", "transform": True})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["transform_technique_used"] == "passthrough"
+    assert body["sub_queries"] == []
+    assert body["transform_time_ms"] == 0
+    skipped = [entry for entry in logs if entry.get("event") == "query_transform_skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["reason"] == "credentials_unconfigured"
+
+
+@pytest.mark.parametrize(
+    ("technique", "sub_queries", "expected_fusion", "expected_order"),
+    [
+        (
+            "expansion",
+            ["enterprise SSO auth", "OAuth2 identity provider"],
+            "rrf",
+            [20, 10],
+        ),
+        (
+            "decomposition",
+            ["OAuth2 SSO login", "Stripe recurring billing"],
+            "round_robin",
+            [10, 20],
+        ),
+    ],
+    ids=["expansion_uses_rrf", "decomposition_uses_round_robin"],
+)
+def test_search_transform_dispatches_strategy_aware_fusion_and_telemetry(
+    technique: str,
+    sub_queries: list[str],
+    expected_fusion: str,
+    expected_order: list[int],
+) -> None:
+    """
+    GIVEN transform=True and a QueryTransformer returning expansion or decomposition sub-queries
+    WHEN POST /api/v1/search executes with reranking enabled
+    THEN expansion uses RRF, decomposition uses round-robin, reranking scores request.query, and telemetry stays non-PII.
+
+    :param technique: Transformation technique returned by stubbed QueryTransformer.
+    :param sub_queries: Sub-queries returned by stubbed QueryTransformer.
+    :param expected_fusion: Expected fusion_strategy telemetry value.
+    :param expected_order: Expected chunk_id order before rerank or after stubbed rerank.
+    """
+    embedder, repository = make_search_doubles()
+    embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            [
+                ChunkMatch(
+                    id=10,
+                    document_id=1,
+                    source_path="budgets/bud-1.json",
+                    document_metadata={},
+                    chunk_type="budget_component",
+                    content="auth login module",
+                    metadata={},
+                    distance=0.10,
+                ),
+                ChunkMatch(
+                    id=20,
+                    document_id=2,
+                    source_path="budgets/bud-2.json",
+                    document_metadata={},
+                    chunk_type="budget_component",
+                    content="shared identity service",
+                    metadata={},
+                    distance=0.25,
+                ),
+            ],
+            [
+                ChunkMatch(
+                    id=20,
+                    document_id=2,
+                    source_path="budgets/bud-2.json",
+                    document_metadata={},
+                    chunk_type="budget_component",
+                    content="shared identity service",
+                    metadata={},
+                    distance=0.15,
+                ),
+            ],
+        ]
+    )
+    stub_transformer = AsyncMock(spec=QueryTransformer)
+    stub_transformer.transform = AsyncMock(
+        return_value=QueryTransformResult(
+            technique=technique,  # type: ignore[arg-type]
+            sub_queries=sub_queries,
+            transform_time_ms=12,
+        )
+    )
+    stub_reranker = StubReranker(
+        scores_by_substring=(
+            {"shared": 4.0, "auth": 1.0} if expected_order == [20, 10] else {"auth": 4.0, "shared": 1.0}
+        )
+    )
+    mock_tracer, mock_span = make_mock_tracer()
+
+    with patch.object(search_execution, "_TRACER", mock_tracer):
+        for client in _build_client(
+            embedder=embedder,
+            repository=repository,
+            reranker=stub_reranker,
+            query_transformer=stub_transformer,
+        ):
+            with capture_logs() as logs:
+                response = client.post(
+                    _URL,
+                    json={
+                        "query": "Estimate portal authentication and billing integration",
+                        "k": 2,
+                        "rerank": True,
+                        "transform": True,
+                    },
+                )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query"] == "Estimate portal authentication and billing integration"
+    assert body["transform_technique_used"] == technique
+    assert body["sub_queries"] == sub_queries
+    assert body["transform_time_ms"] == 12
+    assert body["search_time_ms"] >= 12
+    assert [item["chunk_id"] for item in body["results"]] == expected_order
+    assert all(item["score"] is None for item in body["results"])
+    assert stub_reranker.calls[0][0] == "Estimate portal authentication and billing integration"
+
+    attrs = span_attrs(mock_span)
+    assert attrs["search.transform"] is True
+    assert attrs["search.transform_technique"] == technique
+    assert attrs["search.sub_query_count"] == len(sub_queries)
+    assert attrs["search.transform_time_ms"] == 12
+    assert attrs["search.fusion_strategy"] == expected_fusion
+
+    completed = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert completed["transform"] is True
+    assert completed["transform_technique_used"] == technique
+    assert completed["sub_query_count"] == len(sub_queries)
+    assert completed["fusion_strategy"] == expected_fusion
+    assert "Estimate portal authentication" not in str(logs)
+    for sub in sub_queries:
+        assert sub not in str(logs)
+
+
+def test_search_transform_single_subquery_normalizes_response_query() -> None:
+    """
+    GIVEN a QueryTransformer returning a single rewritten sub-query under decomposition
+    WHEN POST /api/v1/search runs
+    THEN SearchResponse.query preserves the caller's original query while recording sub_queries and fusion_strategy='none'.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=55,
+                document_id=5,
+                source_path="budgets/bud-5.json",
+                document_metadata={},
+                chunk_type="budget_component",
+                content="React FastAPI auth portal",
+                metadata={},
+                distance=0.14,
+            )
+        ]
+    )
+    stub_transformer = AsyncMock(spec=QueryTransformer)
+    stub_transformer.transform = AsyncMock(
+        return_value=QueryTransformResult(
+            technique="decomposition",
+            sub_queries=["React FastAPI PostgreSQL authentication portal"],
+            transform_time_ms=7,
+        )
+    )
+
+    for client in _build_client(embedder=embedder, repository=repository, query_transformer=stub_transformer):
+        with capture_logs() as logs:
+            response = client.post(
+                _URL,
+                json={"query": "React, FastAPI, PostgreSQL auth portal", "transform": True},
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["query"] == "React, FastAPI, PostgreSQL auth portal"
+    assert body["transform_technique_used"] == "decomposition"
+    assert body["sub_queries"] == ["React FastAPI PostgreSQL authentication portal"]
+    assert body["transform_time_ms"] == 7
+    assert body["search_time_ms"] >= 7
+    completed = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert completed["fusion_strategy"] == "none"

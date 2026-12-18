@@ -22,8 +22,15 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
     VectorStoreRepository,
 )
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.generation.rag.fusion import reciprocal_rank_fusion, round_robin_merge
 from aie_estimator.generation.rag.reranker import Reranker
-from aie_estimator.schemas.search import SearchFilters, SearchMode, SearchResponse, SearchResult
+from aie_estimator.schemas.search import (
+    FusionStrategy,
+    SearchFilters,
+    SearchMode,
+    SearchResponse,
+    SearchResult,
+)
 from aie_estimator.settings import (
     DEFAULT_HNSW_EF_SEARCH,
     DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD,
@@ -112,6 +119,42 @@ def _match_rank_key(match: ChunkMatch, mode: SearchMode) -> tuple[float, ...]:
         negated_score = -(match.score if match.score is not None else float("-inf"))
         return (negated_score, distance, float(match.id))
     return (distance, float(match.id))
+
+
+def _fuse_matches(
+    per_query_matches: list[list[ChunkMatch]],
+    *,
+    fusion: FusionStrategy,
+    mode: SearchMode,
+    rrf_k: int,
+) -> list[ChunkMatch]:
+    """
+    Fuse per-subquery ``ChunkMatch`` lists via RRF consensus or round-robin interleaving.
+
+    :param per_query_matches: Ranked ``ChunkMatch`` lists returned for each sub-query.
+    :param fusion: Fusion strategy (``"rrf"`` for consensus or ``"round_robin"`` for coverage).
+    :param mode: Active retrieval mode (``"vector"`` or ``"hybrid"``) for metadata tie-breaking.
+    :param rrf_k: Positive RRF smoothing constant.
+
+    :return: Fused and deduplicated list of ``ChunkMatch`` rows.
+    """
+    if fusion == "round_robin":
+        return round_robin_merge(per_query_matches, key=lambda match: match.id)
+
+    # Use 0-based RRF solely to order IDs across variants; keep each chunk's best-ranked ChunkMatch unchanged
+    # so PostgreSQL's ChunkMatch.score stays None in vector mode and preserves SQL hybrid RRF scores in hybrid mode.
+    best_by_id: dict[int, tuple[tuple[float, ...], ChunkMatch]] = {}
+    rankings: list[list[int]] = []
+    for matches in per_query_matches:
+        rankings.append([match.id for match in matches])
+        for match in matches:
+            rank_key = _match_rank_key(match, mode)
+            existing = best_by_id.get(match.id)
+            if existing is None or rank_key < existing[0]:
+                best_by_id[match.id] = (rank_key, match)
+
+    fused_ids = reciprocal_rank_fusion(rankings, k=rrf_k)
+    return [best_by_id[chunk_id][1] for chunk_id in fused_ids]
 
 
 def _build_search_response(
@@ -464,16 +507,19 @@ class SemanticRetriever:
         distance_threshold: float | None = None,
         max_chunks_per_budget: int | None = None,
         rerank: bool | None = None,
+        fusion: FusionStrategy = "round_robin",
+        rerank_query: str | None = None,
     ) -> SearchResponse:
         """
-        Retrieve and merge chunks across one or more reformulated sub-queries.
+        Retrieve and fuse chunks across one or more reformulated or transformed sub-queries.
 
         Delegates directly to ``search`` for single-query inputs. For multiple queries,
         batches embeddings in a single ``embed_many`` call, runs per-vector repository
-        lookups, merges and deduplicates matches by ``chunk_id`` (keeping each chunk's
-        best rank), optionally reranks up to ``recall_top_k`` pooled candidates in one
-        batched pass against ``" | ".join(queries)``, and then applies ``max_chunks_per_budget``
-        once across the combined list.
+        lookups concurrently via ``asyncio.gather``, fuses per-query lists by ``fusion``
+        (``"round_robin"`` for topic coverage or ``"rrf"`` for consensus), optionally
+        reranks up to ``recall_top_k`` pooled candidates against ``rerank_query`` (or
+        ``" | ".join(queries)`` when omitted), and caps per-budget results across the
+        combined list.
 
         :param queries: Non-empty list of non-blank search queries.
         :param k: Maximum number of chunks to return.
@@ -482,8 +528,10 @@ class SemanticRetriever:
         :param distance_threshold: Optional per-request cosine distance cutoff override.
         :param max_chunks_per_budget: Optional override for the maximum chunks taken from one budget before using leftover chunks.
         :param rerank: Optional per-request reranking toggle overriding ``self.reranker_enabled``.
+        :param fusion: Multi-query fusion mode (``"round_robin"`` or ``"rrf"``).
+        :param rerank_query: Optional original caller query used for cross-encoder scoring and response metadata.
 
-        :return: ``SearchResponse`` containing deduplicated ``SearchResult`` items balanced across budgets.
+        :return: ``SearchResponse`` containing fused ``SearchResult`` items balanced across budgets.
         :raises ValueError: If ``queries`` is empty or contains a blank string.
         :raises RetrieverUnavailableError: If the embedder is unconfigured or reranking is requested without a reranker.
         """
@@ -518,30 +566,38 @@ class SemanticRetriever:
         query_vectors = await self._embedder.embed_many(queries)
         embed_finished_at = time.perf_counter()
 
-        best_by_id: dict[int, tuple[tuple[float, ...], ChunkMatch]] = {}
-        for query_text, query_vector in zip(queries, query_vectors, strict=True):
-            matches = await self._fetch_matches(
-                query=query_text,
-                query_vector=query_vector,
-                candidate_limit=candidate_limit,
-                mode=mode,
-                filters=filters,
-                distance_threshold=effective_threshold,
+        per_query_matches = list(
+            await asyncio.gather(
+                *(
+                    self._fetch_matches(
+                        query=query_text,
+                        query_vector=query_vector,
+                        candidate_limit=candidate_limit,
+                        mode=mode,
+                        filters=filters,
+                        distance_threshold=effective_threshold,
+                    )
+                    for query_text, query_vector in zip(queries, query_vectors, strict=True)
+                )
             )
-            for match in matches:
-                rank_key = _match_rank_key(match, mode)
-                existing = best_by_id.get(match.id)
-                if existing is None or rank_key < existing[0]:
-                    best_by_id[match.id] = (rank_key, match)
+        )
         db_finished_at = time.perf_counter()
 
-        ranked_matches = [match for _, match in sorted(best_by_id.values(), key=lambda entry: entry[0])]
-        # Cap the deduplicated multi-query pool to recall_top_k so one cross-encoder pass over the joined query stays bounded.
+        fused_matches = _fuse_matches(
+            per_query_matches,
+            fusion=fusion,
+            mode=mode,
+            rrf_k=self.rrf_k,
+        )
+        # Score cross-encoder reranking against the caller's original query when provided so pipe-joined variants
+        # or repeated terms do not skew relevance scoring; keep " | ".join(queries) for callers like RagEstimator.
+        resolved_query = rerank_query.strip() if rerank_query and rerank_query.strip() else " | ".join(queries)
+        # Cap the fused multi-query pool to recall_top_k so one cross-encoder pass stays bounded.
         return await self._finalize_search_response(
-            query=" | ".join(queries),
+            query=resolved_query,
             k=k,
             mode=mode,
-            matches=ranked_matches,
+            matches=fused_matches,
             effective_cap=effective_cap,
             reranker=active_reranker,
             started_at=started_at,

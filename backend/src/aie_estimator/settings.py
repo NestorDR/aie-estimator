@@ -53,6 +53,7 @@ DEFAULT_RETRIEVAL_RRF_K: Final[int] = 60
 DEFAULT_RERANKER_MODEL: Final[str] = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS: Final[int] = 4000
 DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS: Final[int] = 8000
+DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES: Final[int] = 4
 
 
 class Environment(str, Enum):
@@ -113,6 +114,16 @@ class Settings(BaseSettings):
     # Query reformulation settings (RAG pipeline)
     query_reformulator_model: str = DEFAULT_FAST_PROFILE
     query_reformulator_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
+
+    # Query transformation settings (RAG pipeline)
+    query_transform_enabled: bool = False
+    query_transform_model: str = DEFAULT_FAST_PROFILE
+    query_transform_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
+    query_transform_max_subqueries: int = Field(
+        default=DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES,
+        ge=1,
+        le=DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES,
+    )
 
     # Retrieval discipline settings (RAG pipeline)
     retrieval_distance_threshold: float = Field(default=DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD, ge=0.0, le=2.0)

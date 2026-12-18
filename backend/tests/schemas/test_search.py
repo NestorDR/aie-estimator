@@ -30,12 +30,14 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
     assert req.k == DEFAULT_SEARCH_K
     assert req.mode == "vector"
     assert req.rerank is None
+    assert req.transform is None
     assert req.distance_threshold is None
     assert req.max_chunks_per_budget is None
 
-    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid", "rerank": True})
+    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid", "rerank": True, "transform": True})
     assert hybrid_req.mode == "hybrid"
     assert hybrid_req.rerank is True
+    assert hybrid_req.transform is True
 
 
 @pytest.mark.parametrize(
@@ -49,6 +51,8 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         ({"query": "valid", "mode": "keyword"}, r"Input should be"),
         ({"query": "valid", "rerank": "maybe"}, r"valid boolean"),
         ({"query": "valid", "rerank": 123}, r"valid boolean"),
+        ({"query": "valid", "transform": "expand"}, r"valid boolean"),
+        ({"query": "valid", "transform": 123}, r"valid boolean"),
         ({"query": "valid", "distance_threshold": -0.01}, r"greater than or equal to 0"),
         ({"query": "valid", "distance_threshold": 2.01}, r"less than or equal to 2"),
         ({"query": "valid", "max_chunks_per_budget": 0}, r"greater than or equal to 1"),
@@ -64,6 +68,8 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         "unsupported-mode",
         "invalid-rerank-string",
         "invalid-rerank-int",
+        "invalid-transform-string",
+        "invalid-transform-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-budget-zero",
@@ -124,6 +130,9 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
         results=[result, fts_only_result],
     )
     assert response.mode == "hybrid"
+    assert response.transform_technique_used == "passthrough"
+    assert response.sub_queries == []
+    assert response.transform_time_ms == 0
     assert response.embedding_time_ms == 15
     assert response.db_time_ms == 27
     assert response.reranked is False
@@ -155,6 +164,9 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
 
     with pytest.raises(ValidationError, match=r"greater than or equal to 0"):
         SearchResponse(query="OAuth2", k=5, search_time_ms=10, rerank_time_ms=-1)
+
+    with pytest.raises(ValidationError, match=r"greater than or equal to 0"):
+        SearchResponse(query="OAuth2", k=5, search_time_ms=10, transform_time_ms=-1)
 
     with pytest.raises(ValidationError, match=r"Extra inputs"):
         SearchResult.model_validate(

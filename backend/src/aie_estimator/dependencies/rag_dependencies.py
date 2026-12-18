@@ -1,12 +1,12 @@
 # src/aie_estimator/dependencies/rag_dependencies.py
-"""RAG pipeline, rate-limiting, and idempotency factories for FastAPI DI (Dependency Injection).
+"""
+Composition Root for FastAPI RAG (Retrieval-Augmented Generation) dependencies.
 
-Wires ``get_embedder``, ``get_chunker_registry``, ``get_rag_ingestor``,
-``get_semantic_retriever``, ``get_query_reformulator``, ``get_rate_limiter``,
-``require_retrieval_rate_limit``, ``require_estimate_rate_limit``,
-``get_idempotency_store``, and ``get_rag_estimator`` while keeping credential-gated
-strategies optional (``None`` when required keys are unset) so routers return HTTP 503
-instead of failing at startup.
+Assembles the retrieval, ingestion, estimation, and API protection components from
+application settings and shared request state. Heavyweight models and Redis clients are
+cached on ``app.state`` so they are initialized once per application lifecycle, while
+credential-gated services resolve to ``None`` when their API keys are missing so startup
+succeeds and endpoints can fail safely or return HTTP 503.
 """
 
 # --- Third Party Libraries ---
@@ -35,6 +35,7 @@ from aie_estimator.generation.rag.estimator import RagEstimator
 from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.ingestor import RagIngestor
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
+from aie_estimator.generation.rag.query_transform import QueryTransformer
 from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.embeddings import ChunkingStrategy
@@ -194,6 +195,25 @@ def get_query_reformulator(
     return QueryReformulator(
         model=settings.query_reformulator_model,
         max_tokens=settings.query_reformulator_max_tokens,
+    )
+
+
+def get_query_transformer(
+    settings: Settings = Depends(get_settings),
+) -> QueryTransformer | None:
+    """
+    Construct the ``QueryTransformer`` when at least one chat LLM provider key is configured.
+
+    :param settings: Application settings providing model, token budget, sub-query ceiling, and provider API keys.
+
+    :return: Configured ``QueryTransformer``, or ``None`` when no chat LLM key is set.
+    """
+    if not _has_any_llm_api_key(settings):
+        return None
+    return QueryTransformer(
+        model=settings.query_transform_model,
+        max_tokens=settings.query_transform_max_tokens,
+        max_subqueries=settings.query_transform_max_subqueries,
     )
 
 

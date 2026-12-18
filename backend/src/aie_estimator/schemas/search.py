@@ -19,6 +19,16 @@ from aie_estimator.schemas.embeddings import Complexity, Sector
 DEFAULT_SEARCH_K: Final[int] = 5
 MAX_SEARCH_K: Final[int] = 50
 SearchMode = Literal["vector", "hybrid"]
+# Query rewrite path chosen before search:
+# - "passthrough": short queries (< 6 words), disabled transform, or LLM fallback; searches the original query as-is.
+# - "expansion": single-topic queries (6-24 words); generates 1-4 paraphrases fused with RRF to reward consensus.
+# - "decomposition": long (>= 25 words) or multi-part queries; splits into 1-4 topic sub-queries fused round-robin.
+TransformStrategy = Literal["passthrough", "expansion", "decomposition"]
+
+# Multi-query result merge strategy used by SemanticRetriever.search_by_queries:
+# - "rrf": Reciprocal Rank Fusion; used for "expansion" so chunks ranking high across paraphrases rise to the top.
+# - "round_robin": position-by-position interleaving; used for "decomposition" and RagEstimator so every topic gets top slots.
+FusionStrategy = Literal["rrf", "round_robin"]
 
 
 class SearchFilters(BaseModel):
@@ -117,6 +127,10 @@ class SearchRequest(BaseModel):
         default=None,
         description="Optional per-request cross-encoder reranking toggle; null inherits the server default.",
     )
+    transform: bool | None = Field(
+        default=None,
+        description="Optional per-request query transformation toggle; null inherits the server default.",
+    )
     distance_threshold: float | None = Field(
         default=None,
         ge=0.0,
@@ -183,6 +197,19 @@ class SearchResponse(BaseModel):
     k: int = Field(ge=1, le=MAX_SEARCH_K, description="Requested maximum result count.")
     mode: SearchMode = Field(default="vector", description="Retrieval strategy executed for this response.")
     search_time_ms: int = Field(ge=0, description="End-to-end search latency in milliseconds.")
+    transform_technique_used: TransformStrategy = Field(
+        default="passthrough",
+        description="Query transformation strategy executed before retrieval.",
+    )
+    sub_queries: list[str] = Field(
+        default_factory=list,
+        description="Sub-queries executed when transformation ran; empty list on passthrough.",
+    )
+    transform_time_ms: int = Field(
+        default=0,
+        ge=0,
+        description="Time spent transforming the query in milliseconds.",
+    )
     embedding_time_ms: int = Field(default=0, ge=0, description="Time spent generating query embeddings in milliseconds.")
     db_time_ms: int = Field(default=0, ge=0, description="Time spent executing retrieval queries in milliseconds.")
     reranked: bool = Field(default=False, description="True when cross-encoder reranking scored the recalled candidates.")
