@@ -259,6 +259,7 @@ def make_estimation_result() -> Callable[..., dict[str, Any]]:
 def make_search_doubles(
     *,
     matches: list[ChunkMatch] | None = None,
+    filtered_candidates: int | None = None,
     embed_error: Exception | None = None,
     search_error: Exception | None = None,
 ) -> tuple[MagicMock, MagicMock]:
@@ -266,6 +267,7 @@ def make_search_doubles(
     Build mocked embedder and vector repository collaborators for search router tests.
 
     :param matches: Optional ``ChunkMatch`` items returned by repository search methods.
+    :param filtered_candidates: Optional pre-threshold cardinality returned alongside ``matches``.
     :param embed_error: Optional exception raised by ``embed_one``.
     :param search_error: Optional exception raised by repository search methods.
 
@@ -279,11 +281,11 @@ def make_search_doubles(
     )
     repository = MagicMock(spec=VectorStoreRepository)
     repository.search_by_cosine_distance = AsyncMock(
-        return_value=resolved_matches,
+        return_value=(resolved_matches, filtered_candidates),
         side_effect=search_error,
     )
     repository.search_hybrid = AsyncMock(
-        return_value=resolved_matches,
+        return_value=(resolved_matches, filtered_candidates),
         side_effect=search_error,
     )
     return embedder, repository

@@ -149,6 +149,8 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
         retrieval_recall_top_k=75,
         retrieval_rrf_k=30,
         reranker_enabled=True,
+        temporal_decay_enabled=True,
+        temporal_decay_half_life_days=365,
     )
 
     retriever = get_semantic_retriever(
@@ -166,6 +168,8 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
     assert retriever.recall_top_k == 75
     assert retriever.rrf_k == 30
     assert retriever.reranker_enabled is True
+    assert retriever.temporal_decay_enabled is True
+    assert retriever.temporal_decay_half_life_days == 365
     assert retriever._reranker is reranker
 
 

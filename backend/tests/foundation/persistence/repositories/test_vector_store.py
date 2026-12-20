@@ -6,10 +6,13 @@
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import date
+import logging
 from typing import Any
 
 # --- Third Party Libraries ---
 from pgvector import HalfVector, Vector
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 import pytest
 from structlog.testing import capture_logs
@@ -43,6 +46,7 @@ class _RecordingAsyncPool:
         self.rollback_flags: list[bool] = []
         self.executed: list[tuple[Any, Any]] = []
         self.executemany_calls: list[tuple[Any, list[Any]]] = []
+        self.cursor_row_factories: list[Any] = []
 
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[_RecordingAsyncPool]:
@@ -60,7 +64,8 @@ class _RecordingAsyncPool:
             self.rollback_flags.append(False)
 
     @asynccontextmanager
-    async def cursor(self, *_args: Any, **_kwargs: Any) -> AsyncIterator[_RecordingAsyncPool]:
+    async def cursor(self, *_args: Any, **kwargs: Any) -> AsyncIterator[_RecordingAsyncPool]:
+        self.cursor_row_factories.append(kwargs.get("row_factory"))
         yield self
 
     async def execute(self, sql: Any, params: Any = None) -> None:
@@ -255,15 +260,17 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
     pool = _RecordingAsyncPool(fetchall_result=expected)
 
     with capture_logs() as logs:
-        matches = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+        matches, filtered_candidates = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
             _unit_vector(),
             k=3,
             filters=SearchFilters(),
         )
 
     assert matches == expected
+    assert filtered_candidates is None
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
+    assert pool.cursor_row_factories[-1] is not dict_row
     guc_sql, guc_params = pool.executed[0]
     assert "set_config('hnsw.ef_search', %(ef_search)s, true)" in guc_sql.as_string(None)
     assert "set_config('hnsw.iterative_scan', %(iterative_scan)s, true)" in guc_sql.as_string(None)
@@ -271,6 +278,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
 
     sql_query, params = pool.executed[1]
     sql_text = sql_query.as_string(None)
+    assert "filtered_count_cte" not in sql_text
     assert "d.source_path, d.document_type, d.metadata AS document_metadata" in sql_text
     assert 'INNER JOIN "public"."documents" d ON d.id = c.document_id' in sql_text
     assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s" in sql_text
@@ -282,6 +290,8 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
     search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
     assert len(search_logs) == 1
     assert search_logs[0]["mode"] == "vector"
+    assert search_logs[0]["filtered_candidates"] is None
+    assert search_logs[0]["empty_reason"] is None
     assert search_logs[0]["distance_threshold"] is None
     assert search_logs[0]["has_filters"] is False
     assert search_logs[0]["filter_count"] == 0
@@ -292,9 +302,9 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
 @pytest.mark.anyio
 async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_safe_logs() -> None:
     """
-    GIVEN SearchFilters exercising column equality, document JSONB @>, and year range bounds
+    GIVEN SearchFilters exercising column equality, tech_stack JSONB overlap, and cross-family year bounds
     WHEN search_by_cosine_distance is awaited with iterative_scan='strict_order'
-    THEN set_config runs in a transaction, jsonb_typeof guards year once, params bind in order, and logs omit values.
+    THEN set_config runs in a transaction, filtered_count_cte returns cardinality in one query, and logs omit values.
     """
     filters = SearchFilters(
         document_types=["historical_budget"],
@@ -303,13 +313,29 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
         complexity="high",
         country="ES",
         main_technology="Python",
+        tech_stack=["python", "postgresql"],
         year_min=2022,
         year_max=2025,
     )
-    pool = _RecordingAsyncPool(fetchall_result=[])
+    pool = _RecordingAsyncPool(
+        fetchall_result=[
+            {
+                "filtered_candidates": 4,
+                "id": 10,
+                "document_id": 2,
+                "source_path": "budgets/bud-2.json",
+                "document_type": "historical_budget",
+                "document_metadata": {"year": 2024},
+                "chunk_type": "budget_component",
+                "content": "FastAPI service",
+                "metadata": {"tech_stack": ["python"]},
+                "distance": 0.18,
+            }
+        ]
+    )
 
     with capture_logs() as logs:
-        matches = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+        matches, filtered_candidates = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
             _unit_vector(),
             k=5,
             filters=filters,
@@ -317,9 +343,12 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
             iterative_scan="strict_order",
         )
 
-    assert matches == []
+    assert len(matches) == 1
+    assert matches[0].id == 10
+    assert filtered_candidates == 4
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
+    assert pool.cursor_row_factories[-1] is dict_row
 
     set_config_sql, set_config_params = pool.executed[0]
     assert "set_config('hnsw.ef_search'" in set_config_sql.as_string(None)
@@ -328,44 +357,96 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
-    assert "c.chunk_type = ANY(%(chunk_types)s)" in sql_text
-    assert "d.document_type = ANY(%(document_types)s)" in sql_text
-    assert "(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)" in sql_text
-    assert "d.metadata @> %(doc_contains)s" in sql_text
-    assert "c.metadata @> %(chunk_contains)s" in sql_text
-    assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 1
-    assert "(d.metadata ->> 'year')::integer >= %(year_min)s" in sql_text
-    assert "(d.metadata ->> 'year')::integer <= %(year_max)s" in sql_text
-    assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s" in sql_text
+    for snippet in (
+        "filtered_count_cte AS (",
+        "LEFT JOIN hits_cte h ON TRUE",
+        "c.chunk_type = ANY(%(chunk_types)s)",
+        "d.document_type = ANY(%(document_types)s)",
+        "(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)",
+        "d.metadata @> %(doc_contains)s",
+        "c.metadata @> %(chunk_contains)s",
+        "jsonb_typeof(c.metadata -> 'tech_stack') = 'array'",
+        "(c.metadata -> 'tech_stack') ?| %(tech_stack)s::text[]",
+        "d.document_type = 'historical_budget'",
+        "(d.metadata ->> 'year')::integer >= %(year_min)s",
+        "(d.metadata ->> 'year')::integer <= %(year_max)s",
+        "d.document_type = 'meeting_transcript'",
+        "(d.metadata ->> 'meeting_date') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'",
+        "(d.metadata ->> 'meeting_date')::date >= %(year_min_date)s",
+        "(d.metadata ->> 'meeting_date')::date <= %(year_max_date)s",
+        "d.document_type = 'technical_doc'",
+        "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s",
+    ):
+        assert snippet in sql_text
+    assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 2
 
     assert isinstance(params, dict)
     assert isinstance(params["query_halfvec"], HalfVector)
     assert params["chunk_types"] == ["budget_component", "budget_segment"]
     assert params["document_types"] == ["historical_budget"]
     assert params["client_sectors"] == ["finance", "healthcare"]
-    assert isinstance(params["doc_contains"], Jsonb)
-    assert params["doc_contains"].obj == {
-        "main_technology": "Python",
-        "country": "ES",
-    }
-    assert isinstance(params["chunk_contains"], Jsonb)
+    assert params["doc_contains"].obj == {"main_technology": "Python", "country": "ES"}
     assert params["chunk_contains"].obj == {"complexity": "high"}
-    assert params["year_min"] == 2022
-    assert params["year_max"] == 2025
-    assert params["distance_threshold"] == pytest.approx(0.6)
-    assert params["k"] == 5
+    assert params["tech_stack"] == ["python", "postgresql"]
+    assert params["year_min"] == 2022 and params["year_max"] == 2025
+    assert params["year_min_date"] == date(2022, 1, 1) and params["year_max_date"] == date(2025, 12, 31)
+    assert params["distance_threshold"] == pytest.approx(0.6) and params["k"] == 5
 
     search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
     assert len(search_logs) == 1
     assert search_logs[0]["mode"] == "vector"
-    assert search_logs[0]["distance_threshold"] == pytest.approx(0.6)
-    assert search_logs[0]["has_filters"] is True
-    assert search_logs[0]["filter_count"] == 8
-    assert search_logs[0]["iterative_scan"] == "strict_order"
-    assert search_logs[0]["ef_search"] == 40
+    assert search_logs[0]["filtered_candidates"] == 4
+    assert search_logs[0]["empty_reason"] is None
+    assert search_logs[0]["has_filters"] is True and search_logs[0]["filter_count"] == 9
+    assert search_logs[0]["iterative_scan"] == "strict_order" and search_logs[0]["ef_search"] == 40
     serialized_logs = str(logs)
-    for secret_value in ("finance", "healthcare", "Python", "high", "ES"):
+    for secret_value in ("finance", "healthcare", "Python", "postgresql", "high", "ES"):
         assert secret_value not in serialized_logs
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("filtered_count", "expected_reason", "expected_level"),
+    [
+        (0, "filters_matched_zero", "warning"),
+        (7, "threshold_excluded_all", "info"),
+    ],
+    ids=["filters-matched-zero-warning", "threshold-excluded-all-info"],
+)
+async def test_filtered_empty_search_emits_cardinality_and_empty_reason_log(
+    caplog: pytest.LogCaptureFixture,
+    filtered_count: int,
+    expected_reason: str,
+    expected_level: str,
+) -> None:
+    """
+    GIVEN a filtered search where LEFT JOIN hits_cte yields 1 row with id=None
+    WHEN search_by_cosine_distance completes with zero matches
+    THEN matches is empty, filtered_candidates reflects pre-threshold count, and empty_reason logs at expected severity.
+
+    :param caplog: Pytest log capture fixture (verifying structlog bound call level).
+    :param filtered_count: Pre-threshold candidate count emitted by filtered_count_cte.
+    :param expected_reason: Expected ``empty_reason`` token.
+    :param expected_level: Expected structlog log level.
+    """
+    pool = _RecordingAsyncPool(fetchall_result=[{"filtered_candidates": filtered_count, "id": None}])
+
+    with caplog.at_level(logging.INFO), capture_logs() as logs:
+        matches, filtered_candidates = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+            _unit_vector(),
+            k=5,
+            filters=SearchFilters(tech_stack=["rust"]),
+            distance_threshold=0.2,
+        )
+
+    assert matches == []
+    assert filtered_candidates == filtered_count
+    search_logs = [entry for entry in logs if entry["event"] == "vector_chunks_searched"]
+    assert len(search_logs) == 1
+    assert search_logs[0]["log_level"] == expected_level
+    assert search_logs[0]["filtered_candidates"] == filtered_count
+    assert search_logs[0]["empty_reason"] == expected_reason
+    assert "rust" not in str(logs)
 
 
 @pytest.mark.anyio
@@ -392,9 +473,9 @@ async def test_search_by_cosine_distance_iterative_scan_and_ef_search_modes(
     :param ef_search: Configured HNSW ef_search beam width.
     :param expected_guc_params: Expected bind parameters passed to set_config.
     """
-    pool = _RecordingAsyncPool(fetchall_result=[])
+    pool = _RecordingAsyncPool(fetchall_result=[{"filtered_candidates": 0, "id": None}])
 
-    await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
+    matches, filtered_candidates = await VectorStoreRepository(pool).search_by_cosine_distance(  # type: ignore[arg-type]
         _unit_vector(),
         k=5,
         filters=SearchFilters(year_min=2024, year_max=2024),
@@ -402,6 +483,8 @@ async def test_search_by_cosine_distance_iterative_scan_and_ef_search_modes(
         ef_search=ef_search,
     )
 
+    assert matches == []
+    assert filtered_candidates == 0
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
     assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
@@ -495,7 +578,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     pool = _RecordingAsyncPool(fetchall_result=expected)
 
     with capture_logs() as logs:
-        matches = await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
+        matches, filtered_candidates = await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
             "HL7 FHIR R4 mapping",
             _unit_vector(),
             k=k,
@@ -504,6 +587,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
         )
 
     assert matches == expected
+    assert filtered_candidates is None
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
     assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
@@ -511,6 +595,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
+    assert "filtered_count_cte" not in sql_text
     assert "plainto_tsquery('english', %(query_text)s)" in sql_text
     assert "to_tsvector('english', c.content) @@ query_text_search_cte.query_text_tsquery" in sql_text
     assert sql_text.count("c.embedding IS NOT NULL") == 1
@@ -556,10 +641,10 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
         year_min=2023,
         year_max=2025,
     )
-    pool = _RecordingAsyncPool(fetchall_result=[])
+    pool = _RecordingAsyncPool(fetchall_result=[{"filtered_candidates": 12, "id": None}])
 
     with capture_logs() as logs:
-        await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
+        matches, filtered_candidates = await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
             "HL7 FHIR R4",
             _unit_vector(),
             k=5,
@@ -568,6 +653,8 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
             ef_search=80,
         )
 
+    assert matches == []
+    assert filtered_candidates == 12
     assert pool.rollback_flags == [False]
     assert len(pool.executed) == 2
     assert "set_config('hnsw.ef_search'" in pool.executed[0][0].as_string(None)
@@ -575,13 +662,15 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
 
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
-    assert sql_text.count("c.chunk_type = ANY(%(chunk_types)s)") == 2
-    assert sql_text.count("d.document_type = ANY(%(document_types)s)") == 2
-    assert sql_text.count("(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)") == 2
-    assert sql_text.count("d.metadata @> %(doc_contains)s") == 2
-    assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 2
-    assert sql_text.count("(d.metadata ->> 'year')::integer >= %(year_min)s") == 2
-    assert sql_text.count("(d.metadata ->> 'year')::integer <= %(year_max)s") == 2
+    assert "filtered_count_cte AS (" in sql_text
+    assert "LEFT JOIN hits_cte h ON TRUE" in sql_text
+    assert sql_text.count("c.chunk_type = ANY(%(chunk_types)s)") == 3
+    assert sql_text.count("d.document_type = ANY(%(document_types)s)") == 3
+    assert sql_text.count("(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)") == 3
+    assert sql_text.count("d.metadata @> %(doc_contains)s") == 3
+    assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 3
+    assert sql_text.count("(d.metadata ->> 'year')::integer >= %(year_min)s") == 3
+    assert sql_text.count("(d.metadata ->> 'year')::integer <= %(year_max)s") == 3
 
     assert isinstance(params, dict)
     assert params["query_text"] == "HL7 FHIR R4"
@@ -611,13 +700,15 @@ async def test_search_hybrid_binds_custom_rrf_k() -> None:
     """
     pool = _RecordingAsyncPool(fetchall_result=[])
 
-    await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
+    matches, filtered_candidates = await VectorStoreRepository(pool).search_hybrid(  # type: ignore[arg-type]
         "OAuth2 banking API",
         _unit_vector(),
         k=5,
         rrf_k=25,
     )
 
+    assert matches == []
+    assert filtered_candidates is None
     _, params = pool.executed[1]
     assert isinstance(params, dict)
     assert params["rrf_k"] == 25

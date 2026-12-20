@@ -104,8 +104,8 @@ def test_structural_chunker_renders_header_metadata_and_exact_tokens() -> None:
     """
     GIVEN a HistoricalBudget with one component
     WHEN chunked by JSONStructuralChunker
-    THEN text contains parent context header and component body, metadata has the 7 filter keys,
-    and token_count matches count_tokens(text).
+    THEN text contains parent context header and component body, metadata has the 8 filter keys,
+    tech_stack is a distinct list copy, and token_count matches count_tokens(text).
     """
     budget = _make_budget(budget_id="BUD-2024-001", client_name="SecretBank SA", component_ids=("AUTH-001",))
 
@@ -127,7 +127,9 @@ def test_structural_chunker_renders_header_metadata_and_exact_tokens() -> None:
         "year": 2024,
         "complexity": "high",
         "estimated_hours": 80,
+        "tech_stack": ["python", "postgresql"],
     }
+    assert chunk.metadata["tech_stack"] is not budget.components[0].tech_stack
 
 
 def test_structural_chunker_omits_client_name_and_emits_homogeneous_log() -> None:

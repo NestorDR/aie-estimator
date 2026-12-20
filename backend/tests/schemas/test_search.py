@@ -32,6 +32,8 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
     assert req.mode == "vector"
     assert req.rerank is None
     assert req.transform is None
+    assert req.routing is None
+    assert req.temporal_decay is None
     assert req.distance_threshold is None
     assert req.max_chunks_per_document is None
 
@@ -41,14 +43,19 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
             "mode": "hybrid",
             "rerank": True,
             "transform": True,
-            "filters": {"document_types": ["historical_budget", "meeting_transcript"]},
+            "routing": False,
+            "temporal_decay": True,
+            "filters": {"document_types": ["historical_budget", "meeting_transcript"], "tech_stack": ["python"]},
         }
     )
     assert hybrid_req.mode == "hybrid"
     assert hybrid_req.rerank is True
     assert hybrid_req.transform is True
+    assert hybrid_req.routing is False
+    assert hybrid_req.temporal_decay is True
     assert hybrid_req.filters is not None
     assert hybrid_req.filters.document_types == ["historical_budget", "meeting_transcript"]
+    assert hybrid_req.filters.tech_stack == ["python"]
     assert DOCUMENT_TYPES == ("historical_budget", "meeting_transcript", "technical_doc")
 
 
@@ -65,6 +72,11 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         ({"query": "valid", "rerank": 123}, r"valid boolean"),
         ({"query": "valid", "transform": "expand"}, r"valid boolean"),
         ({"query": "valid", "transform": 123}, r"valid boolean"),
+        ({"query": "valid", "routing": "auto"}, r"valid boolean"),
+        ({"query": "valid", "routing": 1}, r"valid boolean"),
+        ({"query": "valid", "temporal_decay": "recent"}, r"valid boolean"),
+        ({"query": "valid", "temporal_decay": 1}, r"valid boolean"),
+        ({"query": "valid", "reference_date": "2026-01-01"}, r"Extra inputs"),
         ({"query": "valid", "distance_threshold": -0.01}, r"greater than or equal to 0"),
         ({"query": "valid", "distance_threshold": 2.01}, r"less than or equal to 2"),
         ({"query": "valid", "max_chunks_per_document": 0}, r"greater than or equal to 1"),
@@ -84,6 +96,11 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         "invalid-rerank-int",
         "invalid-transform-string",
         "invalid-transform-int",
+        "invalid-routing-string",
+        "invalid-routing-int",
+        "invalid-temporal-decay-string",
+        "invalid-temporal-decay-int",
+        "unexposed-reference-date-rejected",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-document-zero",
@@ -159,17 +176,21 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
     assert response.db_time_ms == 27
     assert response.reranked is False
     assert response.rerank_time_ms == 0
+    assert response.temporal_decay_applied is False
+    assert response.filtered_candidates is None
     assert response.low_confidence is False
     assert response.results[0].chunk_id == 10
     assert response.results[0].document_type == "historical_budget"
     assert response.results[0].score is None
     assert response.results[0].rerank_score is None
+    assert response.results[0].final_score is None
     assert response.results[0].source_path == "budgets/bud-1.json"
     assert response.results[0].document_metadata["budget_id"] == "BUD-1"
     assert response.results[1].distance is None
     assert response.results[1].document_type == "meeting_transcript"
     assert response.results[1].score == pytest.approx(0.016393)
     assert response.results[1].rerank_score is None
+    assert response.results[1].final_score is None
     assert response.results[1].source_path is None
     assert response.results[1].document_metadata == {}
 
@@ -183,9 +204,11 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
             "distance": 0.2,
             "score": 0.03,
             "rerank_score": 4.25,
+            "final_score": 0.91,
         }
     )
     assert reranked_result.rerank_score == pytest.approx(4.25)
+    assert reranked_result.final_score == pytest.approx(0.91)
 
     with pytest.raises(ValidationError, match=r"greater than or equal to 0"):
         SearchResponse(query="OAuth2", k=5, search_time_ms=10, rerank_time_ms=-1)
@@ -223,6 +246,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
                 "complexity": "high",
                 "country": "  ES  ",
                 "main_technology": " Python ",
+                "tech_stack": [" python ", "postgresql"],
                 "year_min": 2022,
                 "year_max": 2025,
             },
@@ -235,6 +259,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
     assert req.filters.complexity == "high"
     assert req.filters.country == "ES"
     assert req.filters.main_technology == "Python"
+    assert req.filters.tech_stack == ["python", "postgresql"]
     assert req.filters.active_field_names() == (
         "chunk_types",
         "client_sectors",
@@ -242,6 +267,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
         "country",
         "document_types",
         "main_technology",
+        "tech_stack",
         "year_max",
         "year_min",
     )
@@ -279,6 +305,8 @@ def test_search_filters_empty_object_and_exact_year_bounds() -> None:
         ({"client_sectors": ["gaming"]}, r"Input should be"),
         ({"chunk_types": []}, r"at least 1 item"),
         ({"chunk_types": ["budget_component", "   "]}, r"chunk_types entries cannot be empty"),
+        ({"tech_stack": []}, r"at least 1 item"),
+        ({"tech_stack": ["python", "   "]}, r"tech_stack entries cannot be empty"),
         ({"complexity": "extreme"}, r"Input should be"),
         ({"country": "   "}, r"at least 1 character"),
     ],
@@ -298,6 +326,8 @@ def test_search_filters_empty_object_and_exact_year_bounds() -> None:
         "invalid-client-sectors-literal",
         "empty-chunk-types",
         "blank-chunk-types-entry",
+        "empty-tech-stack",
+        "blank-tech-stack-entry",
         "invalid-complexity-literal",
         "blank-country",
     ],

@@ -358,11 +358,12 @@ async def test_live_postgres_vector_store_repository(
             )
         assert await repo.find_document_id(rollback_path) is None
 
-        matches = await repo.search_by_cosine_distance(
+        matches, filtered_candidates = await repo.search_by_cosine_distance(
             near_vec,
             k=5,
             filters=SearchFilters(main_technology="live-test-repo"),
         )
+        assert filtered_candidates is not None and filtered_candidates >= 2
         doc_matches = [m for m in matches if m.document_id == document_id]
         assert [m.chunk_type for m in doc_matches] == ["budget_component", "budget_segment"]
         assert doc_matches[0].distance is not None and doc_matches[1].distance is not None
@@ -603,13 +604,14 @@ async def test_live_postgres_filtered_search_and_hnsw_iterative_scan(
             "year_min": 2023,
             "year_max": 2025,
         }
-        matched = await repo.search_by_cosine_distance(
+        matched, filtered_candidates = await repo.search_by_cosine_distance(
             query_vec,
             k=2,
             filters=SearchFilters.model_validate(filter_payload),
             iterative_scan="strict_order",
         )
         assert len(matched) == 2
+        assert filtered_candidates == 2
         assert all(m.document_id == target_doc_id for m in matched)
         assert [m.metadata["chunk_id"] for m in matched] == ["BUD-FIN-2024::AUTH", "BUD-FIN-2024::LEDGER"]
 
@@ -750,21 +752,23 @@ async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
         assert "ix_chunks_content_fts_gin" in plan_text
 
         healthcare_filter = SearchFilters(client_sectors=["healthcare"], main_technology="FHIR-TEST-STACK")
-        vector_only = await repo.search_by_cosine_distance(
+        vector_only, vec_filtered = await repo.search_by_cosine_distance(
             query_vec,
             k=3,
             filters=healthcare_filter,
             iterative_scan="strict_order",
         )
+        assert vec_filtered == 3
         assert [m.metadata["chunk_id"] for m in vector_only] == ["HYB-HC::GENERIC", "HYB-HC::FHIR"]
 
-        hybrid_hits = await repo.search_hybrid(
+        hybrid_hits, hyb_filtered = await repo.search_hybrid(
             "HL7 FHIR R4",
             query_vec,
             k=3,
             filters=healthcare_filter,
             iterative_scan="strict_order",
         )
+        assert hyb_filtered == 3
         assert len(hybrid_hits) == 3
         assert all(m.document_id == target_doc_id for m in hybrid_hits)
         assert hybrid_hits[0].metadata["chunk_id"] == "HYB-HC::FHIR"
@@ -781,7 +785,7 @@ async def test_live_postgres_hybrid_search_rrf_and_dual_indexes(
             assert guc_row[0] in (None, "off")
 
         # Stop-word-only / 0-hit FTS query degrades cleanly to vector candidate order.
-        fallback_hits = await repo.search_hybrid(
+        fallback_hits, _ = await repo.search_hybrid(
             "for the and with",
             query_vec,
             k=2,
@@ -845,8 +849,9 @@ async def test_live_postgres_ef_search_isolation_and_monitoring_views(
         )
 
         # Verify transaction-local set_config applies ef_search=120 without leaking across pooled connections.
-        matched = await repo.search_by_cosine_distance(query_vec, k=1, ef_search=120)
+        matched, filtered_candidates = await repo.search_by_cosine_distance(query_vec, k=1, ef_search=120)
         assert len(matched) == 1
+        assert filtered_candidates is None
 
         async with pool.connection() as conn:
             guc_row = await (await conn.execute("SELECT current_setting('hnsw.ef_search', true);")).fetchone()
@@ -1130,19 +1135,21 @@ async def test_live_postgres_multi_family_isolation(
         )
 
         # Repository projection checks across both vector and hybrid paths.
-        vec_matches = await repo.search_by_cosine_distance(
+        vec_matches, vec_filtered = await repo.search_by_cosine_distance(
             query_vec,
             k=5,
             filters=SearchFilters(country="ES-MULTI"),
         )
+        assert vec_filtered == 3
         assert {m.document_type for m in vec_matches} == {"historical_budget", "meeting_transcript", "technical_doc"}
 
-        hyb_matches = await repo.search_hybrid(
+        hyb_matches, hyb_filtered = await repo.search_hybrid(
             "MULTIFAMILY99",
             query_vec,
             k=5,
             filters=SearchFilters(country="ES-MULTI"),
         )
+        assert hyb_filtered == 3
         assert {m.document_type for m in hyb_matches} == {"historical_budget", "meeting_transcript", "technical_doc"}
 
         with TestClient(app, backend_options=backend_options) as client:
@@ -1166,6 +1173,7 @@ async def test_live_postgres_multi_family_isolation(
                 json={
                     "query": "MULTIFAMILY99",
                     "k": 5,
+                    "temporal_decay": False,
                     "filters": {
                         "document_types": ["meeting_transcript", "technical_doc"],
                         "country": "ES-MULTI",
@@ -1180,3 +1188,113 @@ async def test_live_postgres_multi_family_isolation(
                 "meeting_transcript",
                 "technical_doc",
             ]
+
+
+@pytest.mark.anyio
+async def test_live_postgres_tech_stack_family_years_and_zero_cardinality(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN live PostgreSQL with pgvector >= 0.8.0 and multi-family rows including tech_stack arrays
+    WHEN tech_stack OR-overlap, family-aware year_min/year_max, and zero-match filters execute
+    THEN pgvector >= 0.8.0 is confirmed, tech_stack matches arrays, 2019-06-01 transcript is excluded while
+         technical_doc passes through, and zero-match returns filtered_candidates == 0 in one round-trip.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_s10_6__/",
+    ) as (pool, repo, _app, _backend_options):
+        async with pool.connection() as conn:
+            ver_row = await (
+                await conn.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector';")
+            ).fetchone()
+            assert ver_row is not None
+            version_parts = tuple(int(part) for part in str(ver_row[0]).split(".")[:3])
+            assert version_parts >= (0, 8, 0)
+
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_s10_6__/budget_2024.json",
+            document_type="historical_budget",
+            doc_metadata={"budget_id": "S106-B1", "country": "ES-S106", "year": 2024},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="FastAPI authentication microservice",
+                    embedding=[0.99, 0.14, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"chunk_id": "S106-B1::C1", "tech_stack": ["python", "fastapi"]},
+                )
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_s10_6__/transcript_2019.json",
+            document_type="meeting_transcript",
+            doc_metadata={"transcript_id": "S106-T-OLD", "meeting_date": "2019-06-01", "country": "ES-S106"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="transcript_topic",
+                    content="Legacy 2019 kickoff transcript",
+                    embedding=[0.995, 0.10, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"transcript_id": "S106-T-OLD", "meeting_date": "2019-06-01"},
+                )
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_s10_6__/transcript_2024.json",
+            document_type="meeting_transcript",
+            doc_metadata={"transcript_id": "S106-T-NEW", "meeting_date": "2024-03-20", "country": "ES-S106"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="transcript_topic",
+                    content="Recent 2024 architecture transcript",
+                    embedding=[0.994, 0.11, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"transcript_id": "S106-T-NEW", "meeting_date": "2024-03-20"},
+                )
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_s10_6__/tech_doc.json",
+            document_type="technical_doc",
+            doc_metadata={"doc_id": "S106-D1", "component": "auth", "version": "v4.0", "country": "ES-S106"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="doc_section",
+                    content="Undated technical reference guide",
+                    embedding=[0.992, 0.12, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"doc_id": "S106-D1", "component": "auth", "version": "v4.0"},
+                )
+            ],
+        )
+
+        stack_hits, stack_count = await repo.search_by_cosine_distance(
+            query_vec,
+            k=5,
+            filters=SearchFilters(country="ES-S106", tech_stack=["fastapi", "rust"]),
+        )
+        assert stack_count == 1
+        assert [m.metadata["chunk_id"] for m in stack_hits] == ["S106-B1::C1"]
+
+        year_hits, year_count = await repo.search_by_cosine_distance(
+            query_vec,
+            k=10,
+            filters=SearchFilters(country="ES-S106", year_min=2022, year_max=2025),
+        )
+        assert year_count == 3
+        assert {m.document_type for m in year_hits} == {"historical_budget", "meeting_transcript", "technical_doc"}
+        assert all(m.document_metadata.get("transcript_id") != "S106-T-OLD" for m in year_hits)
+
+        zero_hits, zero_count = await repo.search_by_cosine_distance(
+            query_vec,
+            k=5,
+            filters=SearchFilters(country="ES-S106", tech_stack=["cobol-missing"]),
+        )
+        assert zero_hits == []
+        assert zero_count == 0

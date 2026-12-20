@@ -254,6 +254,11 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "rerank": 123},
         {"query": "valid", "transform": "expand"},
         {"query": "valid", "transform": 123},
+        {"query": "valid", "routing": "auto"},
+        {"query": "valid", "routing": 1},
+        {"query": "valid", "temporal_decay": "recent"},
+        {"query": "valid", "temporal_decay": 1},
+        {"query": "valid", "reference_date": "2026-01-01"},
         {"query": "valid", "distance_threshold": -0.1},
         {"query": "valid", "distance_threshold": 2.5},
         {"query": "valid", "max_chunks_per_document": 0},
@@ -262,6 +267,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "collections": ["historical_budget"]},
         {"query": "valid", "filters": {"document_types": []}},
         {"query": "valid", "filters": {"document_types": ["   "]}},
+        {"query": "valid", "filters": {"tech_stack": []}},
+        {"query": "valid", "filters": {"tech_stack": ["   "]}},
         {"query": "valid", "unexpected": 1},
         {"query": "valid", "filters": {"unknown_filter": "x"}},
         {"query": "valid", "filters": {"client_sector": "finance"}},
@@ -280,6 +287,11 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "invalid-rerank-int",
         "invalid-transform-string",
         "invalid-transform-int",
+        "invalid-routing-string",
+        "invalid-routing-int",
+        "invalid-temporal-decay-string",
+        "invalid-temporal-decay-int",
+        "unexposed-reference-date-rejected",
         "distance-threshold-negative",
         "distance-threshold-above-max",
         "max-chunks-per-document-zero",
@@ -288,6 +300,8 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "removed-collections",
         "empty-document-types",
         "blank-document-type-entry",
+        "empty-tech-stack",
+        "blank-tech-stack-entry",
         "extra-field",
         "extra-filter-field",
         "removed-singular-client-sector",
@@ -617,43 +631,49 @@ def test_search_transform_dispatches_strategy_aware_fusion_and_telemetry(
     embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
     repository.search_by_cosine_distance = AsyncMock(
         side_effect=[
-            [
-                ChunkMatch(
-                    id=10,
-                    document_id=1,
-                    source_path="budgets/bud-1.json",
-                document_type="historical_budget",
-                    document_metadata={},
-                    chunk_type="budget_component",
-                    content="auth login module",
-                    metadata={},
-                    distance=0.10,
-                ),
-                ChunkMatch(
-                    id=20,
-                    document_id=2,
-                    source_path="budgets/bud-2.json",
-                document_type="historical_budget",
-                    document_metadata={},
-                    chunk_type="budget_component",
-                    content="shared identity service",
-                    metadata={},
-                    distance=0.25,
-                ),
-            ],
-            [
-                ChunkMatch(
-                    id=20,
-                    document_id=2,
-                    source_path="budgets/bud-2.json",
-                document_type="historical_budget",
-                    document_metadata={},
-                    chunk_type="budget_component",
-                    content="shared identity service",
-                    metadata={},
-                    distance=0.15,
-                ),
-            ],
+            (
+                [
+                    ChunkMatch(
+                        id=10,
+                        document_id=1,
+                        source_path="budgets/bud-1.json",
+                        document_type="historical_budget",
+                        document_metadata={},
+                        chunk_type="budget_component",
+                        content="auth login module",
+                        metadata={},
+                        distance=0.10,
+                    ),
+                    ChunkMatch(
+                        id=20,
+                        document_id=2,
+                        source_path="budgets/bud-2.json",
+                        document_type="historical_budget",
+                        document_metadata={},
+                        chunk_type="budget_component",
+                        content="shared identity service",
+                        metadata={},
+                        distance=0.25,
+                    ),
+                ],
+                None,
+            ),
+            (
+                [
+                    ChunkMatch(
+                        id=20,
+                        document_id=2,
+                        source_path="budgets/bud-2.json",
+                        document_type="historical_budget",
+                        document_metadata={},
+                        chunk_type="budget_component",
+                        content="shared identity service",
+                        metadata={},
+                        distance=0.15,
+                    ),
+                ],
+                None,
+            ),
         ]
     )
     stub_transformer = AsyncMock(spec=QueryTransformer)
@@ -947,3 +967,152 @@ def test_search_runs_routing_and_transform_concurrently_with_non_pii_telemetry()
     assert completed["routing_time_ms"] == 8
     assert "Secret diagnostic routing reason" not in str(logs)
     assert "SSO identity federation" not in str(logs)
+
+
+@pytest.mark.parametrize(
+    ("routing_default", "routing_override", "expected_level", "expected_types"),
+    [
+        (False, True, "rules", ["historical_budget"]),
+        (True, False, "none", []),
+    ],
+    ids=["routing-override-true", "routing-override-false"],
+)
+def test_search_routing_override_toggles_routing_and_telemetry(
+    routing_default: bool,
+    routing_override: bool,
+    expected_level: str,
+    expected_types: list[str],
+) -> None:
+    """
+    GIVEN routing_enabled default and per-request routing override
+    WHEN POST /api/v1/search executes without filters.document_types
+    THEN routing override controls Level 1-3 execution and search.routing_enabled telemetry.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=12,
+                document_id=2,
+                source_path="budgets/bud-2.json",
+                document_type="historical_budget",
+                document_metadata={"year": 2025},
+                chunk_type="budget_component",
+                content="SAP integration budget",
+                metadata={},
+                distance=0.14,
+            )
+        ],
+        filtered_candidates=4 if routing_override else None,
+    )
+    settings = Settings(app_env=Environment.TEST, routing_enabled=routing_default)
+    mock_tracer, mock_span = make_mock_tracer()
+
+    with patch.object(search_execution, "_TRACER", mock_tracer):
+        for client in _build_client(embedder=embedder, repository=repository, settings=settings):
+            response = client.post(
+                _URL,
+                json={"query": "how much did SAP cost", "routing": routing_override},
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["routing_level"] == expected_level
+    assert body["document_types_searched"] == expected_types
+    attrs = span_attrs(mock_span)
+    assert attrs["search.routing_enabled"] is routing_override
+
+
+def test_search_temporal_decay_and_filtered_candidates_telemetry() -> None:
+    """
+    GIVEN temporal_decay=True and active filters returning filtered_candidates=5
+    WHEN POST /api/v1/search runs
+    THEN response returns temporal_decay_applied=True, non-null final_score, filtered_candidates, and span/log totals.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=10,
+                document_id=1,
+                source_path="budgets/old.json",
+                document_type="historical_budget",
+                document_metadata={"year": 2020},
+                chunk_type="budget_component",
+                content="Legacy Python auth",
+                metadata={"tech_stack": ["python"]},
+                distance=0.18,
+            ),
+            ChunkMatch(
+                id=20,
+                document_id=2,
+                source_path="budgets/new.json",
+                document_type="historical_budget",
+                document_metadata={"year": 2025},
+                chunk_type="budget_component",
+                content="Modern Python auth",
+                metadata={"tech_stack": ["python"]},
+                distance=0.22,
+            ),
+        ],
+        filtered_candidates=5,
+    )
+    mock_tracer, mock_span = make_mock_tracer()
+
+    with patch.object(search_execution, "_TRACER", mock_tracer):
+        for client in _build_client(embedder=embedder, repository=repository):
+            with capture_logs() as logs:
+                response = client.post(
+                    _URL,
+                    json={
+                        "query": "Python authentication",
+                        "temporal_decay": True,
+                        "filters": {"tech_stack": ["python"]},
+                    },
+                )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["temporal_decay_applied"] is True
+    assert body["filtered_candidates"] == {"all": 5}
+    assert [item["chunk_id"] for item in body["results"]] == [20, 10]
+    assert all(item["final_score"] is not None for item in body["results"])
+    assert body["results"][0]["distance"] == pytest.approx(0.22)
+
+    attrs = span_attrs(mock_span)
+    assert attrs["search.temporal_decay"] is True
+    assert attrs["search.temporal_decay_applied"] is True
+    assert attrs["search.filtered_candidates_total"] == 5
+
+    started = next(entry for entry in logs if entry["event"] == "search_query_started")
+    completed = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert started["temporal_decay"] is True
+    assert completed["temporal_decay"] is True
+    assert completed["temporal_decay_applied"] is True
+    assert completed["filtered_candidates_total"] == 5
+    assert "python" not in str(logs).lower() or "python" not in str(completed)
+
+
+def test_search_selective_filter_zero_matches_reports_zero_cardinality_and_no_decay() -> None:
+    """
+    GIVEN active filters matching zero chunks in PostgreSQL
+    WHEN POST /api/v1/search runs with temporal_decay=True
+    THEN HTTP 200 returns results=[], low_confidence=True, temporal_decay_applied=False, and filtered_candidates={'all': 0}.
+    """
+    embedder, repository = make_search_doubles(matches=[], filtered_candidates=0)
+
+    for client in _build_client(embedder=embedder, repository=repository):
+        response = client.post(
+            _URL,
+            json={
+                "query": "Rust blockchain module",
+                "temporal_decay": True,
+                "filters": {"tech_stack": ["rust"]},
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["results"] == []
+    assert body["low_confidence"] is True
+    assert body["reranked"] is False
+    assert body["temporal_decay_applied"] is False
+    assert body["filtered_candidates"] == {"all": 0}

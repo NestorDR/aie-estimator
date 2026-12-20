@@ -163,7 +163,7 @@ def get_semantic_retriever(
     :param repository: PostgreSQL + pgvector repository for cosine-distance queries.
     :param embedder: Optional ``OpenAIEmbedder`` (``None`` when ``OPENAI_API_KEY`` is unset).
     :param reranker: App-scoped ``CrossEncoderReranker`` singleton for optional second-stage scoring.
-    :param settings: Application settings providing HNSW (Hierarchical Navigable Small World), retrieval discipline, RRF (Reciprocal Rank Fusion), and reranker defaults.
+    :param settings: Application settings providing HNSW (Hierarchical Navigable Small World), retrieval discipline, RRF (Reciprocal Rank Fusion), reranker, and temporal-decay defaults.
 
     :return: Configured ``SemanticRetriever`` instance.
     """
@@ -178,6 +178,8 @@ def get_semantic_retriever(
         ef_search=settings.hnsw_ef_search,
         distance_threshold=settings.retrieval_distance_threshold,
         max_chunks_per_document=settings.retrieval_max_chunks_per_document,
+        temporal_decay_enabled=settings.temporal_decay_enabled,
+        temporal_decay_half_life_days=settings.temporal_decay_half_life_days,
     )
 
 

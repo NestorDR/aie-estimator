@@ -74,7 +74,7 @@ def _resolve_non_explicit_route_without_llm(query: str) -> RoutingDecision:
 async def _prepare_query_and_route(
     *,
     request: SearchRequest,
-    settings: Settings,
+    effective_routing: bool,
     effective_transform: bool,
     query_transformer: QueryTransformer | None,
     query_router: QueryRouter | None,
@@ -83,7 +83,7 @@ async def _prepare_query_and_route(
     Resolve document-type routing and optional query transformation, running LLM stages concurrently when both apply.
 
     :param request: Validated search request payload.
-    :param settings: Application settings providing ``routing_enabled``.
+    :param effective_routing: Whether document-type routing is active for this request.
     :param effective_transform: Whether query transformation is active for this request.
     :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unset).
     :param query_router: Optional ``QueryRouter`` (``None`` when chat LLM keys are unset).
@@ -99,7 +99,7 @@ async def _prepare_query_and_route(
 
     if explicit_decision is not None:
         routing_decision = explicit_decision
-    elif not settings.routing_enabled:
+    elif not effective_routing:
         routing_decision = RoutingDecision(targets=[], level="none", reason="", routing_time_ms=0)
     elif query_router is None:
         routing_decision = _resolve_non_explicit_route_without_llm(request.query)
@@ -127,7 +127,7 @@ async def _run_search(
     *,
     request: SearchRequest,
     retriever: SemanticRetriever,
-    settings: Settings,
+    effective_routing: bool,
     effective_transform: bool,
     query_transformer: QueryTransformer | None,
     query_router: QueryRouter | None,
@@ -137,7 +137,7 @@ async def _run_search(
 
     :param request: Validated search request payload.
     :param retriever: ``SemanticRetriever`` bound to the vector store.
-    :param settings: Application settings providing ``routing_enabled``.
+    :param effective_routing: Resolved boolean indicating whether document-type routing is active.
     :param effective_transform: Resolved boolean indicating whether query transformation is active.
     :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unconfigured).
     :param query_router: Optional ``QueryRouter`` (``None`` when chat LLM keys are unconfigured).
@@ -146,7 +146,7 @@ async def _run_search(
     """
     transform_result, routing_decision, prep_time_ms = await _prepare_query_and_route(
         request=request,
-        settings=settings,
+        effective_routing=effective_routing,
         effective_transform=effective_transform,
         query_transformer=query_transformer,
         query_router=query_router,
@@ -177,6 +177,7 @@ async def _run_search(
         fusion=fusion,
         rerank_query=request.query,
         document_types=targets or None,
+        temporal_decay=request.temporal_decay,
     )
 
     if (
@@ -201,6 +202,76 @@ async def _run_search(
         }
     )
     return normalized, fusion_strategy
+
+
+def _record_completed_telemetry(
+    *,
+    span: trace.Span,
+    response: SearchResponse,
+    effective_rerank: bool,
+    effective_transform: bool,
+    effective_temporal_decay: bool,
+    fusion_strategy: str,
+    has_filters: bool,
+    filter_count: int,
+) -> None:
+    """
+    Record completion attributes on the ``rag.search`` span and emit ``search_query_completed``.
+
+    :param span: Active OpenTelemetry span for the search request.
+    :param response: Finalized ``SearchResponse`` returned to the caller.
+    :param effective_rerank: Resolved rerank flag for the request.
+    :param effective_transform: Resolved query transformation flag for the request.
+    :param effective_temporal_decay: Resolved temporal decay flag for the request.
+    :param fusion_strategy: Multi-query fusion strategy label (or ``"none"``).
+    :param has_filters: Whether any metadata filters were active.
+    :param filter_count: Number of active metadata filter fields.
+    """
+    # Document-type partitions are disjoint, so summing per-type filtered counts yields the total filtered pool.
+    filtered_candidates_total = (
+        sum(response.filtered_candidates.values()) if response.filtered_candidates is not None else None
+    )
+    span.set_attribute("search.temporal_decay_applied", response.temporal_decay_applied)
+    if filtered_candidates_total is not None:
+        span.set_attribute("search.filtered_candidates_total", filtered_candidates_total)
+    span.set_attribute("search.routing_level", response.routing_level)
+    span.set_attribute("search.document_types_searched", tuple(response.document_types_searched))
+    span.set_attribute("search.routing_time_ms", response.routing_time_ms)
+    span.set_attribute("search.transform_technique", response.transform_technique_used)
+    span.set_attribute("search.sub_query_count", len(response.sub_queries))
+    span.set_attribute("search.transform_time_ms", response.transform_time_ms)
+    span.set_attribute("search.fusion_strategy", fusion_strategy)
+    span.set_attribute("search.results_count", len(response.results))
+    span.set_attribute("search.time_ms", response.search_time_ms)
+    span.set_attribute("search.embedding_time_ms", response.embedding_time_ms)
+    span.set_attribute("search.db_time_ms", response.db_time_ms)
+    span.set_attribute("search.rerank_time_ms", response.rerank_time_ms)
+    span.set_attribute("search.low_confidence", response.low_confidence)
+    log.info(
+        "search_query_completed",
+        mode=response.mode,
+        k=response.k,
+        rerank=effective_rerank,
+        transform=effective_transform,
+        temporal_decay=effective_temporal_decay,
+        temporal_decay_applied=response.temporal_decay_applied,
+        filtered_candidates_total=filtered_candidates_total,
+        transform_technique_used=response.transform_technique_used,
+        sub_query_count=len(response.sub_queries),
+        transform_time_ms=response.transform_time_ms,
+        fusion_strategy=fusion_strategy,
+        routing_level=response.routing_level,
+        document_types_searched=response.document_types_searched,
+        routing_time_ms=response.routing_time_ms,
+        results_count=len(response.results),
+        search_time_ms=response.search_time_ms,
+        embedding_time_ms=response.embedding_time_ms,
+        db_time_ms=response.db_time_ms,
+        rerank_time_ms=response.rerank_time_ms,
+        low_confidence=response.low_confidence,
+        has_filters=has_filters,
+        filter_count=filter_count,
+    )
 
 
 async def execute_search(
@@ -232,13 +303,18 @@ async def execute_search(
     effective_iterative_scan = retriever.iterative_scan if has_filters else "off"
     effective_rerank = retriever.reranker_enabled if request.rerank is None else request.rerank
     effective_transform = settings.query_transform_enabled if request.transform is None else request.transform
+    effective_routing = settings.routing_enabled if request.routing is None else request.routing
+    effective_temporal_decay = (
+        retriever.temporal_decay_enabled if request.temporal_decay is None else request.temporal_decay
+    )
 
     with _TRACER.start_as_current_span("rag.search") as span:
         span.set_attribute("search.mode", request.mode)
         span.set_attribute("search.k", request.k)
         span.set_attribute("search.rerank", effective_rerank)
         span.set_attribute("search.transform", effective_transform)
-        span.set_attribute("search.routing_enabled", settings.routing_enabled)
+        span.set_attribute("search.routing_enabled", effective_routing)
+        span.set_attribute("search.temporal_decay", effective_temporal_decay)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
         span.set_attribute("search.ef_search", retriever.ef_search)
@@ -253,6 +329,7 @@ async def execute_search(
             k=request.k,
             rerank=effective_rerank,
             transform=effective_transform,
+            temporal_decay=effective_temporal_decay,
             query_length=query_length,
             has_filters=has_filters,
             filter_count=filter_count,
@@ -263,7 +340,7 @@ async def execute_search(
             response, fusion_strategy = await _run_search(
                 request=request,
                 retriever=retriever,
-                settings=settings,
+                effective_routing=effective_routing,
                 effective_transform=effective_transform,
                 query_transformer=query_transformer,
                 query_router=query_router,
@@ -292,38 +369,13 @@ async def execute_search(
             )
             raise HTTPException(status_code=status_code, detail=detail) from e
 
-        span.set_attribute("search.routing_level", response.routing_level)
-        span.set_attribute("search.document_types_searched", tuple(response.document_types_searched))
-        span.set_attribute("search.routing_time_ms", response.routing_time_ms)
-        span.set_attribute("search.transform_technique", response.transform_technique_used)
-        span.set_attribute("search.sub_query_count", len(response.sub_queries))
-        span.set_attribute("search.transform_time_ms", response.transform_time_ms)
-        span.set_attribute("search.fusion_strategy", fusion_strategy)
-        span.set_attribute("search.results_count", len(response.results))
-        span.set_attribute("search.time_ms", response.search_time_ms)
-        span.set_attribute("search.embedding_time_ms", response.embedding_time_ms)
-        span.set_attribute("search.db_time_ms", response.db_time_ms)
-        span.set_attribute("search.rerank_time_ms", response.rerank_time_ms)
-        span.set_attribute("search.low_confidence", response.low_confidence)
-        log.info(
-            "search_query_completed",
-            mode=response.mode,
-            k=response.k,
-            rerank=effective_rerank,
-            transform=effective_transform,
-            transform_technique_used=response.transform_technique_used,
-            sub_query_count=len(response.sub_queries),
-            transform_time_ms=response.transform_time_ms,
+        _record_completed_telemetry(
+            span=span,
+            response=response,
+            effective_rerank=effective_rerank,
+            effective_transform=effective_transform,
+            effective_temporal_decay=effective_temporal_decay,
             fusion_strategy=fusion_strategy,
-            routing_level=response.routing_level,
-            document_types_searched=response.document_types_searched,
-            routing_time_ms=response.routing_time_ms,
-            results_count=len(response.results),
-            search_time_ms=response.search_time_ms,
-            embedding_time_ms=response.embedding_time_ms,
-            db_time_ms=response.db_time_ms,
-            rerank_time_ms=response.rerank_time_ms,
-            low_confidence=response.low_confidence,
             has_filters=has_filters,
             filter_count=filter_count,
         )

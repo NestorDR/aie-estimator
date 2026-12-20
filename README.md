@@ -38,7 +38,7 @@ flowchart TD
     Retriever --> EmbedQuery["OpenAIEmbedder (1536d)"]
     EmbedQuery --> VectorRepo["VectorStoreRepository (vector <=> or hybrid FTS + RRF)"]
     PgVector --> VectorRepo
-    VectorRepo --> Rerank["Optional CrossEncoderReranker (Top-50 to Top-k) + Diversity Cap"]
+    VectorRepo --> Rerank["Optional CrossEncoderReranker + Temporal Decay + Diversity Cap"]
     Rerank -->|"Search routes"| SearchDone(["200 OK (SearchResponse, low_confidence)"])
     Rerank -->|"Estimate route"| Estimator["RagEstimator (XML Context -> LLM -> Citation Validation)"]
     Estimator --> EstimateDone(["200 OK (Grounded Estimate)"])
@@ -233,7 +233,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
 - [RAG Grounded Generation](docs/rag-grounded-generation.md): Strict `Estimate` / `AssembleResult` schemas, XML `<source>` assembly with BPE (Byte Pair Encoding) budgeting and U-pattern ordering, `SemanticRetriever.search_by_queries`, citation/coherence validation, and `RagEstimator` orchestration.
 - [RAG Query Reformulation](docs/rag-query-reformulation.md): Strict `EstimationQuery` / `ReformulationResult` contracts, versioned `query_reformulation/v1` templates, `QueryReformulator` with per-capability sub-query decomposition, conservative `SearchFilters` projection, and logged degraded rewrite fallback.
-- [RAG Semantic Search](docs/rag-search.md): Cascading document-type routing (`QueryRouter`), query transformation (`QueryTransformer`), multi-query fusion, `"vector"` / `"hybrid"` RRF retrieval, cross-encoder reranking, `SearchFilters`, and HNSW `iterative_scan`.
+- [RAG Semantic Search](docs/rag-search.md): Cascading document-type routing (`QueryRouter`), query transformation (`QueryTransformer`), multi-query fusion, `"vector"` / `"hybrid"` RRF retrieval, cross-encoder reranking, soft temporal decay (`temporal.py`), `SearchFilters` (`tech_stack`, family-aware year window), pre-threshold `filtered_candidates` diagnostics, and HNSW `iterative_scan`.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.

@@ -51,6 +51,8 @@ DEFAULT_RETRIEVAL_RECALL_TOP_K: Final[int] = 50
 DEFAULT_RETRIEVAL_RRF_K: Final[int] = 60
 # Cross-encoder reranker: Re-sorts the retrieved chunks based on their relevance to the query.
 DEFAULT_RERANKER_MODEL: Final[str] = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+# Temporal decay half-life in days (~2.5 years): after this many days a chunk's recency weight halves.
+DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS: Final[int] = 900
 DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS: Final[int] = 4000
 DEFAULT_RAG_OUTPUT_GENERATION_MAX_TOKENS: Final[int] = 8000
 DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES: Final[int] = 4
@@ -139,6 +141,14 @@ class Settings(BaseSettings):
     # Cross-encoder reranking settings (RAG pipeline)
     reranker_enabled: bool = False
     reranker_model: str = Field(default=DEFAULT_RERANKER_MODEL, min_length=1)
+
+    # Temporal decay settings (RAG pipeline)
+    temporal_decay_enabled: bool = True
+    temporal_decay_half_life_days: int = Field(
+        default=DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS,
+        ge=1,
+        le=36500,
+    )
 
     # Grounded RAG generation settings (RAG pipeline)
     rag_input_context_max_tokens: int = Field(default=DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS, ge=256)

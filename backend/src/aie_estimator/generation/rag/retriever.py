@@ -13,6 +13,7 @@ results across budgets so one document does not dominate the response.
 # --- Python Standard Library ---
 import asyncio
 from collections import defaultdict, deque
+from datetime import date
 import time
 from typing import Final
 
@@ -24,6 +25,7 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.fusion import reciprocal_rank_fusion, round_robin_merge
 from aie_estimator.generation.rag.reranker import Reranker
+from aie_estimator.generation.rag.temporal import apply_temporal_decay
 from aie_estimator.schemas.embeddings import DocumentType
 from aie_estimator.schemas.search import (
     FusionStrategy,
@@ -38,6 +40,7 @@ from aie_estimator.settings import (
     DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT,
     DEFAULT_RETRIEVAL_RECALL_TOP_K,
     DEFAULT_RETRIEVAL_RRF_K,
+    DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS,
     IterativeScanMode,
 )
 
@@ -187,6 +190,9 @@ def _build_search_response(
     finished_at: float,
     reranked: bool = False,
     rerank_scores_by_id: dict[int, float] | None = None,
+    temporal_decay_applied: bool = False,
+    final_scores_by_id: dict[int, float],
+    filtered_candidates: dict[str, int] | None = None,
 ) -> SearchResponse:
     """
     Project selected ``ChunkMatch`` rows and phase timings into a ``SearchResponse``.
@@ -201,6 +207,9 @@ def _build_search_response(
     :param finished_at: Monotonic timestamp after retrieval and optional reranking finished.
     :param reranked: Whether cross-encoder reranking scored the candidate pool.
     :param rerank_scores_by_id: Optional mapping from ``chunk_id`` to cross-encoder relevance score.
+    :param temporal_decay_applied: Whether temporal recency weighting scored and ordered the candidate pool.
+    :param final_scores_by_id: Mapping from ``chunk_id`` to decayed relevance score (empty when decay is inactive).
+    :param filtered_candidates: Optional pre-threshold candidate counts per searched scope.
 
     :return: Populated ``SearchResponse`` envelope.
     """
@@ -214,6 +223,7 @@ def _build_search_response(
             distance=match.distance,
             score=match.score,
             rerank_score=rerank_scores_by_id.get(match.id) if rerank_scores_by_id is not None else None,
+            final_score=final_scores_by_id.get(match.id) if temporal_decay_applied else None,
             metadata=match.metadata,
             source_path=match.source_path,
             document_metadata=match.document_metadata,
@@ -230,6 +240,8 @@ def _build_search_response(
         db_time_ms=int((db_finished_at - embed_finished_at) * 1000),
         reranked=reranked,
         rerank_time_ms=int((finished_at - db_finished_at) * 1000) if reranked else 0,
+        temporal_decay_applied=temporal_decay_applied,
+        filtered_candidates=filtered_candidates,
         low_confidence=len(results) == 0,
         results=results,
     )
@@ -260,9 +272,11 @@ class SemanticRetriever:
         ef_search: int = DEFAULT_HNSW_EF_SEARCH,
         distance_threshold: float = DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD,
         max_chunks_per_document: int = DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT,
+        temporal_decay_enabled: bool = False,
+        temporal_decay_half_life_days: int = DEFAULT_TEMPORAL_DECAY_HALF_LIFE_DAYS,
     ) -> None:
         """
-        Initialize the retriever with persistence, embedding, reranking, and retrieval discipline settings.
+        Initialize the retriever with persistence, embedding, reranking, temporal-decay, and retrieval discipline settings.
 
         :param repository: PostgreSQL + pgvector repository for cosine-distance and hybrid queries.
         :param embedder: Async OpenAI embedder, or ``None`` when ``OPENAI_API_KEY`` is unset.
@@ -274,6 +288,8 @@ class SemanticRetriever:
         :param ef_search: pgvector ``hnsw.ef_search`` beam width forwarded to repository searches.
         :param distance_threshold: Default maximum cosine distance cutoff.
         :param max_chunks_per_document: Default maximum chunks taken from one document before using leftover chunks.
+        :param temporal_decay_enabled: Default server-wide toggle when per-request ``temporal_decay`` is ``None``.
+        :param temporal_decay_half_life_days: Exponential half-life in days used when temporal decay runs.
         """
         # Keep embedder optional so search_router still opens the rag.search span and returns HTTP 503.
         self._repository = repository
@@ -286,6 +302,8 @@ class SemanticRetriever:
         self.ef_search: Final[int] = ef_search
         self.distance_threshold: Final[float] = distance_threshold
         self.max_chunks_per_document: Final[int] = max_chunks_per_document
+        self.temporal_decay_enabled: Final[bool] = temporal_decay_enabled
+        self.temporal_decay_half_life_days: Final[int] = temporal_decay_half_life_days
 
     def _resolve_search_params(
         self,
@@ -364,9 +382,13 @@ class SemanticRetriever:
         embed_finished_at: float,
         db_finished_at: float,
         max_rerank_candidates: int | None = None,
+        effective_temporal_decay: bool = False,
+        reference_date: date | None = None,
+        multi_type: bool = False,
+        filtered_candidates: dict[str, int] | None = None,
     ) -> SearchResponse:
         """
-        Optionally rerank recalled candidates, apply per-budget diversity, and build ``SearchResponse``.
+        Optionally rerank recalled candidates, apply soft temporal decay, enforce diversity, and build ``SearchResponse``.
 
         :param query: Query string (or joined multi-query string) used for scoring and response metadata.
         :param k: Requested maximum number of results.
@@ -378,11 +400,15 @@ class SemanticRetriever:
         :param embed_finished_at: Monotonic timestamp after embedding finished.
         :param db_finished_at: Monotonic timestamp after database lookups finished.
         :param max_rerank_candidates: Optional ceiling applied to the candidate pool before reranking.
+        :param effective_temporal_decay: Whether soft recency decay should re-score and order candidates.
+        :param reference_date: Optional deterministic reference date injected for temporal decay.
+        :param multi_type: True when ``matches`` came from merging multiple document-type pools.
+        :param filtered_candidates: Optional pre-threshold candidate counts per searched scope.
 
         :return: Finalized ``SearchResponse`` with diversity-capped results and stage timings.
         """
-        # Short-circuit on 0 hits before reranking; otherwise rescore before per-budget diversity selection
-        # so the top chunks per budget reflect cross-encoder relevance rather than coarse recall order.
+        # Short-circuit on 0 hits before reranking; otherwise rescore before temporal decay and diversity selection
+        # so cross-encoder relevance scores feed temporal decay and fresher siblings win before capping per document.
         if reranker is not None and matches:
             candidates = matches[:max_rerank_candidates] if max_rerank_candidates is not None else matches
             ordered_matches, rerank_scores_by_id = await self._rerank_matches(
@@ -396,6 +422,22 @@ class SemanticRetriever:
             ordered_matches, rerank_scores_by_id, reranked = matches, {}, False
             finished_at = db_finished_at
 
+        final_scores_by_id: dict[int, float] = {}
+        temporal_decay_applied = False
+        if effective_temporal_decay and ordered_matches:
+            resolved_reference_date = date.today() if reference_date is None else reference_date
+            # Apply temporal decay after reranking (to use cross-encoder scores) and before _select_diverse_matches
+            # so newer chunks from a document can replace older ones before the per-document cap drops extras.
+            ordered_matches, final_scores_by_id = apply_temporal_decay(
+                ordered_matches,
+                mode=mode,
+                half_life_days=self.temporal_decay_half_life_days,
+                reference_date=resolved_reference_date,
+                rerank_scores_by_id=rerank_scores_by_id if reranked else None,
+                multi_type=multi_type,
+            )
+            temporal_decay_applied = True
+
         selected = _select_diverse_matches(ordered_matches, k=k, max_chunks_per_document=effective_cap)
         return _build_search_response(
             query=query,
@@ -408,6 +450,9 @@ class SemanticRetriever:
             finished_at=finished_at,
             reranked=reranked,
             rerank_scores_by_id=rerank_scores_by_id,
+            temporal_decay_applied=temporal_decay_applied,
+            final_scores_by_id=final_scores_by_id,
+            filtered_candidates=filtered_candidates,
         )
 
     async def _fetch_matches(
@@ -419,7 +464,7 @@ class SemanticRetriever:
         mode: SearchMode,
         filters: SearchFilters | None,
         distance_threshold: float,
-    ) -> list[ChunkMatch]:
+    ) -> tuple[list[ChunkMatch], int | None]:
         """
         Dispatch one embedded query to the vector or hybrid repository search method.
 
@@ -430,7 +475,7 @@ class SemanticRetriever:
         :param filters: Optional metadata filters constraining candidate chunks.
         :param distance_threshold: Active maximum cosine distance cutoff.
 
-        :return: Ranked ``ChunkMatch`` rows returned by the repository.
+        :return: Tuple of ``(matches, filtered_candidates)`` returned by the repository.
         """
         if mode == "hybrid":
             return await self._repository.search_hybrid(
@@ -462,6 +507,8 @@ class SemanticRetriever:
         distance_threshold: float | None = None,
         max_chunks_per_document: int | None = None,
         rerank: bool | None = None,
+        temporal_decay: bool | None = None,
+        reference_date: date | None = None,
     ) -> SearchResponse:
         """
         Embed ``query`` and return up to ``k`` chunks balanced across documents under the active threshold.
@@ -471,8 +518,10 @@ class SemanticRetriever:
         :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param filters: Optional metadata filters constraining candidate chunks.
         :param distance_threshold: Optional per-request cosine distance cutoff override.
-        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftover chunks.
+        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftovers.
         :param rerank: Optional per-request reranking toggle overriding ``self.reranker_enabled``.
+        :param temporal_decay: Optional per-request temporal decay toggle overriding ``self.temporal_decay_enabled``.
+        :param reference_date: Optional deterministic reference date used only by Python callers/tests.
 
         :return: ``SearchResponse`` containing ranked ``SearchResult`` items and latency breakdown.
         :raises RetrieverUnavailableError: If the embedder is unconfigured or reranking is requested without a reranker.
@@ -486,6 +535,7 @@ class SemanticRetriever:
             max_chunks_per_document=max_chunks_per_document,
             rerank=rerank,
         )
+        effective_temporal_decay = self.temporal_decay_enabled if temporal_decay is None else temporal_decay
         active_reranker = self._reranker if effective_rerank else None
         # Fail fast before calling OpenAI embeddings or PostgreSQL when reranking is requested without a reranker.
         if effective_rerank and active_reranker is None:
@@ -494,7 +544,7 @@ class SemanticRetriever:
         started_at = time.perf_counter()
         query_vector = await self._embedder.embed_one(query)
         embed_finished_at = time.perf_counter()
-        matches = await self._fetch_matches(
+        matches, raw_filtered_count = await self._fetch_matches(
             query=query,
             query_vector=query_vector,
             candidate_limit=candidate_limit,
@@ -503,6 +553,15 @@ class SemanticRetriever:
             distance_threshold=effective_threshold,
         )
         db_finished_at = time.perf_counter()
+
+        filtered_candidates: dict[str, int] | None = None
+        if raw_filtered_count is not None:
+            scope_key = (
+                filters.document_types[0]
+                if filters is not None and filters.document_types and len(filters.document_types) == 1
+                else "all"
+            )
+            filtered_candidates = {scope_key: raw_filtered_count}
 
         return await self._finalize_search_response(
             query=query,
@@ -514,6 +573,9 @@ class SemanticRetriever:
             started_at=started_at,
             embed_finished_at=embed_finished_at,
             db_finished_at=db_finished_at,
+            effective_temporal_decay=effective_temporal_decay,
+            reference_date=reference_date,
+            filtered_candidates=filtered_candidates,
         )
 
     async def search_by_queries(
@@ -529,6 +591,8 @@ class SemanticRetriever:
         fusion: FusionStrategy = "round_robin",
         rerank_query: str | None = None,
         document_types: list[DocumentType] | None = None,
+        temporal_decay: bool | None = None,
+        reference_date: date | None = None,
     ) -> SearchResponse:
         """
         Retrieve and fuse chunks across one or more queries and one or more target document types.
@@ -538,18 +602,21 @@ class SemanticRetriever:
         query, ``embed_many`` for multiple), runs concurrent lookups via ``asyncio.gather``,
         fuses per-type sub-query lists via ``fusion``, merges across document types with
         ``round_robin_merge`` without comparing raw distances or RRF scores across families,
-        optionally reranks up to ``recall_top_k`` candidates, and applies per-document diversity.
+        optionally reranks up to ``recall_top_k`` candidates, applies optional temporal decay,
+        and enforces per-document diversity.
 
         :param queries: Non-empty list of non-blank search queries.
         :param k: Maximum number of chunks to return.
         :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param filters: Optional metadata filters constraining candidate chunks.
         :param distance_threshold: Optional per-request cosine distance cutoff override.
-        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftover chunks.
+        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftovers.
         :param rerank: Optional per-request reranking toggle overriding ``self.reranker_enabled``.
         :param fusion: Multi-query fusion mode (``"round_robin"`` or ``"rrf"``).
         :param rerank_query: Optional original caller query used for cross-encoder scoring and response metadata.
         :param document_types: Optional target document types to query concurrently and merge round-robin.
+        :param temporal_decay: Optional per-request temporal decay toggle overriding ``self.temporal_decay_enabled``.
+        :param reference_date: Optional deterministic reference date used only by Python callers/tests.
 
         :return: ``SearchResponse`` containing fused ``SearchResult`` items balanced across documents.
         :raises ValueError: If ``queries`` is empty or contains a blank string.
@@ -575,6 +642,8 @@ class SemanticRetriever:
                 distance_threshold=distance_threshold,
                 max_chunks_per_document=max_chunks_per_document,
                 rerank=rerank,
+                temporal_decay=temporal_decay,
+                reference_date=reference_date,
             )
 
         effective_threshold, effective_cap, candidate_limit, effective_rerank = self._resolve_search_params(
@@ -583,6 +652,7 @@ class SemanticRetriever:
             max_chunks_per_document=max_chunks_per_document,
             rerank=rerank,
         )
+        effective_temporal_decay = self.temporal_decay_enabled if temporal_decay is None else temporal_decay
         active_reranker = self._reranker if effective_rerank else None
         # Fail fast before calling OpenAI embeddings or PostgreSQL when reranking is requested without a reranker.
         if effective_rerank and active_reranker is None:
@@ -601,7 +671,7 @@ class SemanticRetriever:
             if target_types
             else [filters]
         )
-        flat_matches = list(
+        flat_results = list(
             await asyncio.gather(
                 *(
                     self._fetch_matches(
@@ -619,6 +689,8 @@ class SemanticRetriever:
         )
         db_finished_at = time.perf_counter()
 
+        flat_matches = [matches for matches, _ in flat_results]
+        flat_counts = [count for _, count in flat_results]
         query_count = len(queries)
         per_group_matches: list[list[ChunkMatch]] = [
             flat_matches[idx * query_count]
@@ -631,10 +703,21 @@ class SemanticRetriever:
             )
             for idx in range(len(filter_groups))
         ]
+
+        # All sub-queries inside one filter_group share the same metadata filters, so take the first count per group.
+        group_keys = target_types if target_types else ["all"]
+        resolved_counts = {
+            str(key): count
+            for idx, key in enumerate(group_keys)
+            if (count := flat_counts[idx * query_count]) is not None
+        }
+        filtered_candidates = resolved_counts or None
+
         # Round-robin across document types avoids comparing raw cosine distances or SQL RRF scores across families.
+        multi_type = len(per_group_matches) > 1
         fused_matches = (
             round_robin_merge(per_group_matches, key=lambda match: match.id)
-            if len(per_group_matches) > 1
+            if multi_type
             else per_group_matches[0]
         )
 
@@ -653,4 +736,8 @@ class SemanticRetriever:
             embed_finished_at=embed_finished_at,
             db_finished_at=db_finished_at,
             max_rerank_candidates=self.recall_top_k,
+            effective_temporal_decay=effective_temporal_decay,
+            reference_date=reference_date,
+            multi_type=multi_type,
+            filtered_candidates=filtered_candidates,
         )

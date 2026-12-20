@@ -47,6 +47,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"retrieval_rrf_k": 0}, ValidationError, r"greater than or equal to 1"),
         ({"retrieval_rrf_k": 1001}, ValidationError, r"less than or equal to 1000"),
         ({"reranker_model": ""}, ValidationError, r"at least 1 character"),
+        ({"temporal_decay_half_life_days": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"temporal_decay_half_life_days": 36501}, ValidationError, r"less than or equal to 36500"),
         ({"rag_input_context_max_tokens": 255}, ValidationError, r"greater than or equal to 256"),
         ({"rag_output_generation_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
         ({"retrieval_rate_limit_per_minute": 0}, ValidationError, r"greater than or equal to 1"),
@@ -80,6 +82,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "retrieval_rrf_k_below_min",
         "retrieval_rrf_k_above_max",
         "reranker_model_empty",
+        "temporal_decay_half_life_days_below_min",
+        "temporal_decay_half_life_days_above_max",
         "rag_input_context_max_tokens_below_min",
         "rag_output_generation_max_tokens_non_positive",
         "retrieval_rate_limit_per_minute_non_positive",
@@ -674,6 +678,8 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
         "ROUTING_ENABLED",
         "ROUTER_MODEL",
         "ROUTER_MAX_TOKENS",
+        "TEMPORAL_DECAY_ENABLED",
+        "TEMPORAL_DECAY_HALF_LIFE_DAYS",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -687,6 +693,8 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert default_settings.routing_enabled is False
     assert default_settings.router_model == "reasoner-fast"
     assert default_settings.router_max_tokens == 6000
+    assert default_settings.temporal_decay_enabled is True
+    assert default_settings.temporal_decay_half_life_days == 900
 
     monkeypatch.setenv("RETRIEVAL_DISTANCE_THRESHOLD", "0.45")
     monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT", "3")
@@ -697,6 +705,8 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     monkeypatch.setenv("ROUTING_ENABLED", "true")
     monkeypatch.setenv("ROUTER_MODEL", "claude-haiku-5-5")
     monkeypatch.setenv("ROUTER_MAX_TOKENS", "1024")
+    monkeypatch.setenv("TEMPORAL_DECAY_ENABLED", "false")
+    monkeypatch.setenv("TEMPORAL_DECAY_HALF_LIFE_DAYS", "365")
     env_settings = Settings(app_env=Environment.TEST)
     assert env_settings.retrieval_distance_threshold == pytest.approx(0.45)
     assert env_settings.retrieval_max_chunks_per_document == 3
@@ -707,6 +717,8 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert env_settings.routing_enabled is True
     assert env_settings.router_model == "claude-haiku-5-5"
     assert env_settings.router_max_tokens == 1024
+    assert env_settings.temporal_decay_enabled is False
+    assert env_settings.temporal_decay_half_life_days == 365
 
     kwarg_settings = Settings(
         app_env=Environment.TEST,
@@ -719,6 +731,8 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
         routing_enabled=True,
         router_model="custom/router",
         router_max_tokens=2048,
+        temporal_decay_enabled=False,
+        temporal_decay_half_life_days=180,
     )
     assert kwarg_settings.retrieval_distance_threshold == pytest.approx(0.75)
     assert kwarg_settings.retrieval_max_chunks_per_document == 4
@@ -729,3 +743,5 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert kwarg_settings.routing_enabled is True
     assert kwarg_settings.router_model == "custom/router"
     assert kwarg_settings.router_max_tokens == 2048
+    assert kwarg_settings.temporal_decay_enabled is False
+    assert kwarg_settings.temporal_decay_half_life_days == 180

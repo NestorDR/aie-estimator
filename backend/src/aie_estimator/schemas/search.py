@@ -11,7 +11,7 @@ Models ``SearchRequest``, ``SearchResult``, and ``SearchResponse`` with
 from typing import Any, Final, Literal, Self
 
 # --- Third Party Libraries ---
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 # --- App modules ---
 from aie_estimator.schemas.embeddings import Complexity, DocumentType, Sector
@@ -78,6 +78,11 @@ class SearchFilters(BaseModel):
         min_length=1,
         description="Filter by primary technology stack.",
     )
+    tech_stack: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        description="Filter by one or more component technology stack tags (matches chunks containing any specified technology). Omit or pass null to match any technology stack.",
+    )
     year_min: int | None = Field(
         default=None,
         ge=2000,
@@ -97,12 +102,14 @@ class SearchFilters(BaseModel):
         Enforce cross-field range and list element invariants.
 
         :return: Validated ``SearchFilters`` instance.
-        :raises ValueError: When ``year_min > year_max`` or ``chunk_types`` contains a blank string.
+        :raises ValueError: When ``year_min > year_max``, or ``chunk_types`` or ``tech_stack`` contains a blank string.
         """
         if self.year_min is not None and self.year_max is not None and self.year_min > self.year_max:
             raise ValueError("year_min must be less than or equal to year_max.")
-        if self.chunk_types is not None and any(not item.strip() for item in self.chunk_types):
-            raise ValueError("chunk_types entries cannot be empty.")
+        for field_name in ("chunk_types", "tech_stack"):
+            values = getattr(self, field_name)
+            if values is not None and any(not item.strip() for item in values):
+                raise ValueError(f"{field_name} entries cannot be empty.")
         return self
 
     def active_field_names(self) -> tuple[str, ...]:
@@ -132,13 +139,21 @@ class SearchRequest(BaseModel):
         default="vector",
         description="Retrieval strategy: 'vector' for dense semantic similarity or 'hybrid' for semantic plus full-text rank fusion.",
     )
-    rerank: bool | None = Field(
+    rerank: StrictBool | None = Field(
         default=None,
         description="Optional per-request cross-encoder reranking toggle; null inherits the server default.",
     )
-    transform: bool | None = Field(
+    transform: StrictBool | None = Field(
         default=None,
         description="Optional per-request query transformation toggle; null inherits the server default.",
+    )
+    routing: StrictBool | None = Field(
+        default=None,
+        description="Optional per-request document-type routing toggle; null inherits the server default.",
+    )
+    temporal_decay: StrictBool | None = Field(
+        default=None,
+        description="Optional per-request temporal recency decay toggle; null inherits the server default.",
     )
     distance_threshold: float | None = Field(
         default=None,
@@ -188,6 +203,11 @@ class SearchResult(BaseModel):
     rerank_score: float | None = Field(
         default=None,
         description="Cross-encoder relevance score assigned during reranking (higher is more relevant), or null when skipped.",
+    )
+    # Populated only when temporal decay scores the candidate pool (higher = more relevant); otherwise None.
+    final_score: float | None = Field(
+        default=None,
+        description="Normalized relevance score after temporal recency weighting (higher is more relevant), or null when temporal decay is disabled.",
     )
     metadata: dict[str, Any] = Field(default_factory=dict, description="Structured metadata attached to the chunk.")
     source_path: str | None = Field(
@@ -243,6 +263,14 @@ class SearchResponse(BaseModel):
     db_time_ms: int = Field(default=0, ge=0, description="Time spent executing retrieval queries in milliseconds.")
     reranked: bool = Field(default=False, description="True when cross-encoder reranking scored the recalled candidates.")
     rerank_time_ms: int = Field(default=0, ge=0, description="Time spent scoring candidates with the cross-encoder in milliseconds.")
+    temporal_decay_applied: bool = Field(
+        default=False,
+        description="True when temporal recency weighting scored and ordered the returned candidates.",
+    )
+    filtered_candidates: dict[str, int] | None = Field(
+        default=None,
+        description="Pre-threshold candidate counts matching active metadata filters per searched scope, or null when no filters were active.",
+    )
     low_confidence: bool = Field(
         default=False,
         description="True when no chunks qualified under the active threshold and filters.",

@@ -117,6 +117,8 @@ def component_metadata(budget: HistoricalBudget, component: BudgetComponent) -> 
         "year": budget.year,
         "complexity": component.complexity,
         "estimated_hours": component.estimated_hours,
+        # Copy so downstream JSONB enrichment or callers cannot mutate the schema's list.
+        "tech_stack": list(component.tech_stack),
     }
     if component.module is not None:
         metadata["module"] = component.module

@@ -3,6 +3,7 @@
 
 # --- Python Standard Library ---
 import asyncio
+from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -58,6 +59,7 @@ def _make_retriever_doubles(
     query_vec: list[float] | None = None,
     cosine_matches: list[ChunkMatch] | None = None,
     hybrid_matches: list[ChunkMatch] | None = None,
+    filtered_candidates: int | None = None,
 ) -> tuple[MagicMock, MagicMock]:
     """
     Build mocked ``OpenAIEmbedder`` and ``VectorStoreRepository`` collaborators for retriever unit tests.
@@ -65,6 +67,7 @@ def _make_retriever_doubles(
     :param query_vec: Optional embedding vector returned by ``embed_one`` and ``embed_many``.
     :param cosine_matches: Optional rows returned by ``search_by_cosine_distance``.
     :param hybrid_matches: Optional rows returned by ``search_hybrid``.
+    :param filtered_candidates: Optional pre-threshold cardinality returned with matches.
 
     :return: Tuple of mocked ``(embedder, repository)`` collaborators.
     """
@@ -75,10 +78,10 @@ def _make_retriever_doubles(
 
     repository = MagicMock(spec=VectorStoreRepository)
     repository.search_by_cosine_distance = AsyncMock(
-        return_value=[] if cosine_matches is None else cosine_matches
+        return_value=([] if cosine_matches is None else cosine_matches, filtered_candidates)
     )
     repository.search_hybrid = AsyncMock(
-        return_value=[] if hybrid_matches is None else hybrid_matches
+        return_value=([] if hybrid_matches is None else hybrid_matches, filtered_candidates)
     )
     return embedder, repository
 
@@ -396,7 +399,7 @@ async def test_search_by_queries_round_robin_interleaves_topics_and_enforces_bud
     ]
     call_index = 0
 
-    async def _concurrent_cosine(*_args: Any, **_kwargs: Any) -> list[ChunkMatch]:
+    async def _concurrent_cosine(*_args: Any, **_kwargs: Any) -> tuple[list[ChunkMatch], int | None]:
         nonlocal in_flight, max_in_flight, call_index
         idx = call_index
         call_index += 1
@@ -404,7 +407,7 @@ async def test_search_by_queries_round_robin_interleaves_topics_and_enforces_bud
         max_in_flight = max(max_in_flight, in_flight)
         await asyncio.sleep(0.01)
         in_flight -= 1
-        return responses_by_call[idx]
+        return responses_by_call[idx], 10 + idx
 
     repository.search_by_cosine_distance = AsyncMock(side_effect=_concurrent_cosine)
     filters = SearchFilters(client_sectors=["ecommerce"])
@@ -440,9 +443,9 @@ async def test_search_by_queries_rrf_fuses_consensus_in_vector_and_hybrid_modes(
     embedder.embed_many = AsyncMock(return_value=vecs)
     repository.search_by_cosine_distance = AsyncMock(
         side_effect=[
-            [_make_match(10, 1, distance=0.10), _make_match(20, 2, distance=0.30)],
-            [_make_match(30, 3, distance=0.15), _make_match(20, 2, distance=0.20)],
-            [_make_match(40, 4, distance=0.18), _make_match(20, 2, distance=0.25)],
+            ([_make_match(10, 1, distance=0.10), _make_match(20, 2, distance=0.30)], None),
+            ([_make_match(30, 3, distance=0.15), _make_match(20, 2, distance=0.20)], None),
+            ([_make_match(40, 4, distance=0.18), _make_match(20, 2, distance=0.25)], None),
         ]
     )
     retriever = SemanticRetriever(repository=repository, embedder=embedder, rrf_k=60)
@@ -462,14 +465,20 @@ async def test_search_by_queries_rrf_fuses_consensus_in_vector_and_hybrid_modes(
     embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
     repository.search_hybrid = AsyncMock(
         side_effect=[
-            [
-                _make_match(30, 1, distance=None, score=0.020),
-                _make_match(31, 2, distance=0.30, score=0.020),
-            ],
-            [
-                _make_match(30, 1, distance=0.15, score=0.030),
-                _make_match(32, 3, distance=None, score=0.020),
-            ],
+            (
+                [
+                    _make_match(30, 1, distance=None, score=0.020),
+                    _make_match(31, 2, distance=0.30, score=0.020),
+                ],
+                None,
+            ),
+            (
+                [
+                    _make_match(30, 1, distance=0.15, score=0.030),
+                    _make_match(32, 3, distance=None, score=0.020),
+                ],
+                None,
+            ),
         ]
     )
     hybrid_response = await retriever.search_by_queries(
@@ -482,7 +491,7 @@ async def test_search_by_queries_rrf_fuses_consensus_in_vector_and_hybrid_modes(
     assert hybrid_response.results[0].score == pytest.approx(0.030)
     assert hybrid_response.results[0].distance == pytest.approx(0.15)
 
-    repository.search_hybrid = AsyncMock(side_effect=[[], []])
+    repository.search_hybrid = AsyncMock(side_effect=[([], None), ([], None)])
     empty_response = await retriever.search_by_queries(
         ["unknown one", "unknown two"],
         k=3,
@@ -658,15 +667,21 @@ async def test_search_by_queries_runs_single_batched_rerank_pass_capped_to_recal
     embedder.embed_many = AsyncMock(return_value=vecs)
     repository.search_by_cosine_distance = AsyncMock(
         side_effect=[
-            [
-                _make_match(10, 1, content="weak-first", distance=0.10),
-                _make_match(11, 2, content="best-reranked", distance=0.20),
-            ],
-            [
-                _make_match(11, 2, content="best-reranked", distance=0.15),
-                _make_match(12, 3, content="mid-reranked", distance=0.25),
-                _make_match(13, 4, content="dropped-by-recall-cap", distance=0.35),
-            ],
+            (
+                [
+                    _make_match(10, 1, content="weak-first", distance=0.10),
+                    _make_match(11, 2, content="best-reranked", distance=0.20),
+                ],
+                None,
+            ),
+            (
+                [
+                    _make_match(11, 2, content="best-reranked", distance=0.15),
+                    _make_match(12, 3, content="mid-reranked", distance=0.25),
+                    _make_match(13, 4, content="dropped-by-recall-cap", distance=0.35),
+                ],
+                None,
+            ),
         ]
     )
     stub = StubReranker(
@@ -708,8 +723,8 @@ async def test_search_by_queries_uses_explicit_rerank_query_for_scoring_and_resp
     embedder.embed_many = AsyncMock(return_value=vecs)
     repository.search_by_cosine_distance = AsyncMock(
         side_effect=[
-            [_make_match(10, 1, content="auth service", distance=0.20)],
-            [_make_match(11, 2, content="jwt middleware", distance=0.25)],
+            ([_make_match(10, 1, content="auth service", distance=0.20)], None),
+            ([_make_match(11, 2, content="jwt middleware", distance=0.25)], None),
         ]
     )
     stub = StubReranker(scores_by_substring={"jwt": 3.0, "auth": 1.0})
@@ -760,17 +775,23 @@ async def test_search_by_queries_multi_document_type_round_robin_and_provenance(
     query_vec = [0.2] * EMBEDDING_DIMENSIONS
     embedder, repository = _make_retriever_doubles(query_vec=query_vec)
 
-    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> list[ChunkMatch]:
+    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> tuple[list[ChunkMatch], int | None]:
         doc_types = kwargs["filters"].document_types
         if doc_types == ["historical_budget"]:
-            return [
-                _make_match(1, 10, document_type="historical_budget", distance=0.40),
-                _make_match(2, 11, document_type="historical_budget", distance=0.45),
-            ]
-        return [
-            _make_match(3, 20, document_type="meeting_transcript", chunk_type="transcript_topic", distance=0.10),
-            _make_match(4, 21, document_type="technical_doc", chunk_type="doc_section", distance=0.20),
-        ]
+            return (
+                [
+                    _make_match(1, 10, document_type="historical_budget", distance=0.40),
+                    _make_match(2, 11, document_type="historical_budget", distance=0.45),
+                ],
+                12,
+            )
+        return (
+            [
+                _make_match(3, 20, document_type="meeting_transcript", chunk_type="transcript_topic", distance=0.10),
+                _make_match(4, 21, document_type="technical_doc", chunk_type="doc_section", distance=0.20),
+            ],
+            5,
+        )
 
     repository.search_by_cosine_distance = AsyncMock(side_effect=_scoped_cosine)
     retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_document=2)
@@ -804,17 +825,23 @@ async def test_search_by_queries_multi_document_type_reranks_capped_pool_once() 
     embedder, repository = _make_retriever_doubles()
     embedder.embed_many = AsyncMock(return_value=vecs)
 
-    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> list[ChunkMatch]:
+    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> tuple[list[ChunkMatch], int | None]:
         doc_types = kwargs["filters"].document_types
         if doc_types == ["historical_budget"]:
-            return [
-                _make_match(10, 1, document_type="historical_budget", content="budget-low", distance=0.20),
-                _make_match(11, 1, document_type="historical_budget", content="budget-mid", distance=0.30),
-            ]
-        return [
-            _make_match(20, 2, document_type="technical_doc", chunk_type="doc_section", content="doc-best", distance=0.25),
-            _make_match(21, 3, document_type="technical_doc", chunk_type="doc_section", content="doc-dropped", distance=0.35),
-        ]
+            return (
+                [
+                    _make_match(10, 1, document_type="historical_budget", content="budget-low", distance=0.20),
+                    _make_match(11, 1, document_type="historical_budget", content="budget-mid", distance=0.30),
+                ],
+                8,
+            )
+        return (
+            [
+                _make_match(20, 2, document_type="technical_doc", chunk_type="doc_section", content="doc-best", distance=0.25),
+                _make_match(21, 3, document_type="technical_doc", chunk_type="doc_section", content="doc-dropped", distance=0.35),
+            ],
+            3,
+        )
 
     repository.search_by_cosine_distance = AsyncMock(side_effect=_scoped_cosine)
     stub = StubReranker(
@@ -851,3 +878,142 @@ async def test_search_by_queries_multi_document_type_reranks_capped_pool_once() 
         "historical_budget",
         "historical_budget",
     ]
+    assert response.filtered_candidates == {"historical_budget": 8, "technical_doc": 3}
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_temporal_decay_runs_after_rerank_and_before_diversity_cap() -> None:
+    """
+    GIVEN rerank=True, temporal_decay=True, and a stale chunk slightly outranking a fresh sibling on raw rerank score
+    WHEN SemanticRetriever.search runs with max_chunks_per_document=1 and explicit reference_date
+    THEN reranking scores all candidates first, temporal decay reorders fresh ahead of stale before capping,
+    and final_score is populated without altering raw distance or rerank_score.
+    """
+    embedder, repository = _make_retriever_doubles(
+        cosine_matches=[
+            _make_match(
+                1,
+                10,
+                content="stale-sibling",
+                distance=0.15,
+                document_type="meeting_transcript",
+                document_metadata={"meeting_date": "2019-06-01"},
+            ),
+            _make_match(
+                2,
+                10,
+                content="fresh-sibling",
+                distance=0.35,
+                document_type="meeting_transcript",
+                document_metadata={"meeting_date": "2026-06-01"},
+            ),
+        ]
+    )
+    stub = StubReranker(scores_by_substring={"stale-sibling": 2.0, "fresh-sibling": 1.8})
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        temporal_decay_enabled=False,
+        temporal_decay_half_life_days=900,
+    )
+
+    response = await retriever.search(
+        query="API timeline",
+        k=1,
+        max_chunks_per_document=1,
+        rerank=True,
+        temporal_decay=True,
+        reference_date=date(2026, 12, 20),
+    )
+
+    assert response.reranked is True
+    assert response.temporal_decay_applied is True
+    assert [r.chunk_id for r in response.results] == [2]
+    assert response.results[0].distance == pytest.approx(0.35)
+    assert response.results[0].rerank_score == pytest.approx(1.8)
+    assert response.results[0].final_score is not None and response.results[0].final_score > 0.0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("default_enabled", "override", "expect_applied"),
+    [
+        (False, None, False),
+        (False, True, True),
+        (True, False, False),
+        (True, None, True),
+    ],
+    ids=["default-off", "override-on", "override-off", "default-on"],
+)
+async def test_semantic_retriever_temporal_decay_toggle_matrix(
+    default_enabled: bool,
+    override: bool | None,
+    expect_applied: bool,
+) -> None:
+    """
+    GIVEN server-wide temporal_decay_enabled and per-request temporal_decay override
+    WHEN SemanticRetriever.search executes
+    THEN temporal_decay_applied and final_score reflect the resolved toggle without mutating distance.
+    """
+    embedder, repository = _make_retriever_doubles(
+        cosine_matches=[
+            _make_match(1, 1, distance=0.2, document_metadata={"year": 2020}),
+            _make_match(2, 2, distance=0.25, document_metadata={"year": 2026}),
+        ]
+    )
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        temporal_decay_enabled=default_enabled,
+        temporal_decay_half_life_days=900,
+    )
+
+    response = await retriever.search(
+        query="OAuth2 API",
+        k=2,
+        temporal_decay=override,
+        reference_date=date(2026, 12, 20),
+    )
+
+    assert response.temporal_decay_applied is expect_applied
+    if expect_applied:
+        assert [r.chunk_id for r in response.results] == [2, 1]
+        assert all(r.final_score is not None for r in response.results)
+    else:
+        assert [r.chunk_id for r in response.results] == [1, 2]
+        assert all(r.final_score is None for r in response.results)
+
+
+@pytest.mark.anyio
+async def test_semantic_retriever_filtered_candidates_deduplicates_subqueries_and_zero_hits() -> None:
+    """
+    GIVEN transformed sub-queries sharing identical metadata filters and zero-hit filtered responses
+    WHEN SemanticRetriever.search_by_queries and search execute
+    THEN filtered_candidates records one count per group without summing sub-queries, and zero hits set temporal_decay_applied=False.
+    """
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
+    repository.search_by_cosine_distance = AsyncMock(
+        side_effect=[
+            ([], 0),
+            ([], 0),
+        ]
+    )
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        temporal_decay_enabled=True,
+    )
+
+    response = await retriever.search_by_queries(
+        ["auth login", "SSO auth"],
+        k=3,
+        filters=SearchFilters(tech_stack=["rust"]),
+        reference_date=date(2026, 12, 20),
+    )
+
+    assert response.results == []
+    assert response.low_confidence is True
+    assert response.temporal_decay_applied is False
+    assert response.filtered_candidates == {"all": 0}
