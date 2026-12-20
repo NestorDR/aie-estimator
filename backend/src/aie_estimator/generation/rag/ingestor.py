@@ -125,7 +125,7 @@ class RagIngestor:
             ChunkInsert(
                 chunk_type=derive_chunk_type(chunk, request.strategy),
                 content=chunk.text,
-                metadata=build_chunk_metadata(chunk, request.strategy),
+                metadata=build_chunk_metadata(chunk),
                 embedding=vector,
             )
             # strict=True: embed_many must return exactly one vector per chunk, in order.

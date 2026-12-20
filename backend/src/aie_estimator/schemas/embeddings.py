@@ -10,13 +10,22 @@ keys into vector payloads or metadata filters.
 """
 
 # --- Python Standard Library ---
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self, get_args
 
 # --- Third Party Libraries ---
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # Closed literal domains ensure typos fail loudly (HTTP 422) instead of polluting metadata filters.
-Sector = Literal["finance", "ecommerce", "healthcare", "industrial"]
+Sector = Literal[
+    "ecommerce",
+    "education",
+    "finance",
+    "government",
+    "healthcare",
+    "industrial",
+    "logistics",
+    "media",
+]
 Complexity = Literal["low", "medium", "high"]
 ChunkingStrategy = Literal[
     "structural",
@@ -26,8 +35,10 @@ ChunkingStrategy = Literal[
     "propositional",
     "contextual_retrieval",
 ]
-# Coupled 1:1 with EmbeddingIngestRequest.content: HistoricalBudget; documents.document_type in SQL is unconstrained text for future types.
-DocumentType = Literal["historical_budget"]
+
+# Closed document-type vocabulary enforced across persistence, routing, and search filters.
+DocumentType = Literal["historical_budget", "meeting_transcript", "technical_doc"]
+DOCUMENT_TYPES: Final[tuple[DocumentType, ...]] = get_args(DocumentType)
 
 
 class ClientMetadata(BaseModel):
@@ -51,6 +62,11 @@ class BudgetComponent(BaseModel):
                               description="Stable component identifier within the budget, e.g. 'AUTH-001'.")
     name: str = Field(min_length=1, description="Short human-readable component name.")
     description: str = Field(min_length=1, description="Detailed description of the component work.")
+    module: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional functional module grouping within the budget.",
+    )
     tech_stack: list[str] = Field(default_factory=list, description="Technologies used in this component.")
     estimated_hours: int = Field(ge=0, description="Estimated effort in hours for this component.")
     complexity: Complexity = Field(description="Coarse complexity bucket.")
@@ -129,7 +145,7 @@ class EmbeddingIngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     source_path: str = Field(min_length=1, description="Canonical unique source identifier for deduplication.")
-    document_type: DocumentType = Field(
+    document_type: Literal["historical_budget"] = Field(
         default="historical_budget",
         description="Document category persisted to public.documents.document_type.",
     )

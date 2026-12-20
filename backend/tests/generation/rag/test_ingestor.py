@@ -116,7 +116,7 @@ async def test_ingest_persists_document_and_chunks_without_client_name() -> None
     assert len(chunks) == 2
     assert all(chunk.chunk_type == "budget_component" for chunk in chunks)
     assert chunks[0].metadata["chunk_id"] == "BUD-2024-001::AUTH-001"
-    assert chunks[0].metadata["strategy"] == "structural"
+    assert "strategy" not in chunks[0].metadata
 
 
 @pytest.mark.anyio

@@ -41,13 +41,18 @@ def _format_component_body(component: BudgetComponent) -> str:
 
     :return: Multi-line component body text.
     """
-    return (
-        f"Component: {component.name}\n"
-        f"Description: {component.description}\n"
-        f"Tech stack: {', '.join(component.tech_stack)}\n"
-        f"Complexity: {component.complexity}\n"
-        f"Estimated hours: {component.estimated_hours}"
+    lines = [f"Component: {component.name}"]
+    if component.module is not None:
+        lines.append(f"Module: {component.module}")
+    lines.extend(
+        [
+            f"Description: {component.description}",
+            f"Tech stack: {', '.join(component.tech_stack)}",
+            f"Complexity: {component.complexity}",
+            f"Estimated hours: {component.estimated_hours}",
+        ]
     )
+    return "\n".join(lines)
 
 
 def render_component_text(budget: HistoricalBudget, component: BudgetComponent) -> str:
@@ -76,8 +81,8 @@ def serialize_budget(budget: HistoricalBudget) -> str:
     """
     Serialize an entire ``HistoricalBudget`` into client-safe prose for document-level chunkers.
 
-    Omits ``client_metadata.name`` consistently with ``render_component_text`` so
-    flat-text strategies (``recursive``, ``hierarchical`` parents) never leak client names.
+    Omits ``client_metadata.name`` to avoid including it explicitly in the serialized budget;
+     ``render_component_text`` follows the same rule for component text.
 
     :param budget: Historical budget to serialize.
 
@@ -104,7 +109,7 @@ def component_metadata(budget: HistoricalBudget, component: BudgetComponent) -> 
 
     :return: Dictionary of filterable chunk metadata fields.
     """
-    return {
+    metadata: dict[str, Any] = {
         "budget_id": budget.budget_id,
         "component_id": component.component_id,
         "client_sector": budget.client_metadata.sector,
@@ -113,6 +118,9 @@ def component_metadata(budget: HistoricalBudget, component: BudgetComponent) -> 
         "complexity": component.complexity,
         "estimated_hours": component.estimated_hours,
     }
+    if component.module is not None:
+        metadata["module"] = component.module
+    return metadata
 
 
 def finalize_chunking_result(
@@ -184,16 +192,15 @@ def derive_chunk_type(chunk: Chunk, strategy: ChunkingStrategy | None = None) ->
     return _STRATEGY_CHUNK_TYPES.get(strategy, _DEFAULT_BUDGET_CHUNK_TYPE)
 
 
-def build_chunk_metadata(chunk: Chunk, strategy: ChunkingStrategy | None = None) -> dict[str, Any]:
+def build_chunk_metadata(chunk: Chunk) -> dict[str, Any]:
     """
     Build a JSONB-ready chunk metadata dict without mutating ``chunk.metadata``.
 
     Preserves ``chunk_id`` and ``token_count`` alongside existing filterable
     attributes so Session 7 identifiers and ``parent_chunk_id`` references
-    survive persistence round-trips.
+    survive persistence round-trips without duplicating document-level ``strategy``.
 
     :param chunk: Produced chunk carrying filterable metadata.
-    :param strategy: Optional chunking strategy identifier to record.
 
     :return: New metadata dictionary ready for JSONB persistence.
     """
@@ -201,6 +208,4 @@ def build_chunk_metadata(chunk: Chunk, strategy: ChunkingStrategy | None = None)
     enriched = dict(chunk.metadata)
     enriched["chunk_id"] = chunk.chunk_id
     enriched["token_count"] = chunk.token_count
-    if strategy is not None:
-        enriched["strategy"] = strategy
     return enriched

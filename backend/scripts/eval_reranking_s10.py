@@ -30,7 +30,11 @@ from aie_estimator.generation.rag.analysis.similarity import percentile
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
-from aie_estimator.schemas.search import SearchMode, SearchResult
+from aie_estimator.schemas.search import (
+    SearchFilters,
+    SearchMode,
+    SearchResult,
+)
 from aie_estimator.settings import Settings
 
 _BACKEND_DIR: Final[Path] = Path(__file__).resolve().parent.parent
@@ -146,11 +150,11 @@ async def run_benchmark(
     k: int = _DEFAULT_K,
     runs: int = _DEFAULT_RUNS,
     distance_threshold: float | None = None,
-    max_chunks_per_budget: int | None = None,
+    max_chunks_per_document: int | None = None,
     cold_reranker_load_ms: float = 0.0,
     reranker_model: str = "",
     effective_distance_threshold: float | None = None,
-    effective_max_chunks_per_budget: int | None = None,
+    effective_max_chunks_per_document: int | None = None,
 ) -> dict[str, Any]:
     """
     Execute the 4-configuration A/B/C/D benchmark over ``golden_queries``.
@@ -163,14 +167,15 @@ async def run_benchmark(
     :param k: Requested top-k chunks per query.
     :param runs: Number of measured warm runs per ``(config, query)`` pair.
     :param distance_threshold: Optional cosine-distance cutoff override.
-    :param max_chunks_per_budget: Optional per-budget chunk cap override.
+    :param max_chunks_per_document: Optional per-document chunk cap override.
     :param cold_reranker_load_ms: Pre-measured one-time cross-encoder load duration in ms.
     :param reranker_model: Identifier of the configured cross-encoder model.
     :param effective_distance_threshold: Active threshold recorded in report metadata.
-    :param effective_max_chunks_per_budget: Active per-budget cap recorded in report metadata.
+    :param effective_max_chunks_per_document: Active per-document cap recorded in report metadata.
 
     :return: Structured benchmark report dictionary ready for JSON or Markdown rendering.
     """
+    budget_filters = SearchFilters(document_types=["historical_budget"])
     config_reports: list[dict[str, Any]] = []
 
     for code, label, mode, rerank in BENCHMARK_CONFIGS:
@@ -187,8 +192,9 @@ async def run_benchmark(
                 query=gq.query,
                 k=k,
                 mode=mode,
+                filters=budget_filters,
                 distance_threshold=distance_threshold,
-                max_chunks_per_budget=max_chunks_per_budget,
+                max_chunks_per_document=max_chunks_per_document,
                 rerank=rerank,
             )
 
@@ -200,8 +206,9 @@ async def run_benchmark(
                     query=gq.query,
                     k=k,
                     mode=mode,
+                    filters=budget_filters,
                     distance_threshold=distance_threshold,
-                    max_chunks_per_budget=max_chunks_per_budget,
+                    max_chunks_per_document=max_chunks_per_document,
                     rerank=rerank,
                 )
                 elapsed_ms = (time.perf_counter() - started_at) * 1000.0
@@ -264,7 +271,7 @@ async def run_benchmark(
             "reranker_model": reranker_model,
             "cold_reranker_load_ms": round(cold_reranker_load_ms, 2),
             "distance_threshold": effective_distance_threshold,
-            "max_chunks_per_budget": effective_max_chunks_per_budget,
+            "max_chunks_per_document": effective_max_chunks_per_document,
         },
         "configs": config_reports,
     }
@@ -286,7 +293,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## Setup",
         f"- Queries: {meta['query_count']} | Top-k: {k} | Measured runs/query: {meta['runs_per_query']} (+1 warmup)",
         f"- Reranker model: `{meta['reranker_model']}` | Cold load: {meta['cold_reranker_load_ms']:.2f} ms",
-        f"- Distance threshold: {meta['distance_threshold']} | Max chunks/budget: {meta['max_chunks_per_budget']}",
+        f"- Distance threshold: {meta['distance_threshold']} | Max chunks/document: {meta['max_chunks_per_document']}",
         "",
         "## A/B/C/D Summary",
         "",
@@ -362,15 +369,15 @@ async def _execute_live_benchmark(
             iterative_scan=settings.hnsw_iterative_scan,
             ef_search=settings.hnsw_ef_search,
             distance_threshold=settings.retrieval_distance_threshold,
-            max_chunks_per_budget=settings.retrieval_max_chunks_per_budget,
+            max_chunks_per_document=settings.retrieval_max_chunks_per_document,
         )
         effective_threshold = (
             settings.retrieval_distance_threshold if args.distance_threshold is None else args.distance_threshold
         )
         effective_cap = (
-            settings.retrieval_max_chunks_per_budget
-            if args.max_chunks_per_budget is None
-            else args.max_chunks_per_budget
+            settings.retrieval_max_chunks_per_document
+            if args.max_chunks_per_document is None
+            else args.max_chunks_per_document
         )
         return await run_benchmark(
             retriever,
@@ -378,11 +385,11 @@ async def _execute_live_benchmark(
             k=args.k,
             runs=args.runs,
             distance_threshold=args.distance_threshold,
-            max_chunks_per_budget=args.max_chunks_per_budget,
+            max_chunks_per_document=args.max_chunks_per_document,
             cold_reranker_load_ms=cold_reranker_load_ms,
             reranker_model=settings.reranker_model,
             effective_distance_threshold=effective_threshold,
-            effective_max_chunks_per_budget=effective_cap,
+            effective_max_chunks_per_document=effective_cap,
         )
     finally:
         await openai_client.close()
@@ -424,10 +431,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional cosine-distance cutoff override (default: inherits Settings.retrieval_distance_threshold).",
     )
     parser.add_argument(
-        "--max-chunks-per-budget",
+        "--max-chunks-per-document",
         type=int,
         default=None,
-        help="Optional per-budget chunk cap override (default: inherits Settings.retrieval_max_chunks_per_budget).",
+        help="Optional per-document chunk cap override (default: inherits Settings.retrieval_max_chunks_per_document).",
     )
     parser.add_argument(
         "--output-markdown",
@@ -465,9 +472,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    if args.max_chunks_per_budget is not None and args.max_chunks_per_budget < 1:
+    if args.max_chunks_per_document is not None and args.max_chunks_per_document < 1:
         print(
-            f"Error: --max-chunks-per-budget must be >= 1 (got {args.max_chunks_per_budget}).",
+            f"Error: --max-chunks-per-document must be >= 1 (got {args.max_chunks_per_document}).",
             file=sys.stderr,
         )
         return 1

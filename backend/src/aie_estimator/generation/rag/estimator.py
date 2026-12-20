@@ -253,6 +253,7 @@ class RagEstimator:
                 k=k,
                 mode=mode,
                 filters=reformulation.filters,
+                document_types=["historical_budget"],
             )
 
         if retrieval.low_confidence:

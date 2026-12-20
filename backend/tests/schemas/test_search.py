@@ -9,6 +9,7 @@ from pydantic import ValidationError
 import pytest
 
 # --- App modules ---
+from aie_estimator.schemas.embeddings import DOCUMENT_TYPES
 from aie_estimator.schemas.search import (
     DEFAULT_SEARCH_K,
     MAX_SEARCH_K,
@@ -32,12 +33,23 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
     assert req.rerank is None
     assert req.transform is None
     assert req.distance_threshold is None
-    assert req.max_chunks_per_budget is None
+    assert req.max_chunks_per_document is None
 
-    hybrid_req = SearchRequest.model_validate({"query": "FHIR R4", "mode": "hybrid", "rerank": True, "transform": True})
+    hybrid_req = SearchRequest.model_validate(
+        {
+            "query": "FHIR R4",
+            "mode": "hybrid",
+            "rerank": True,
+            "transform": True,
+            "filters": {"document_types": ["historical_budget", "meeting_transcript"]},
+        }
+    )
     assert hybrid_req.mode == "hybrid"
     assert hybrid_req.rerank is True
     assert hybrid_req.transform is True
+    assert hybrid_req.filters is not None
+    assert hybrid_req.filters.document_types == ["historical_budget", "meeting_transcript"]
+    assert DOCUMENT_TYPES == ("historical_budget", "meeting_transcript", "technical_doc")
 
 
 @pytest.mark.parametrize(
@@ -55,8 +67,10 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         ({"query": "valid", "transform": 123}, r"valid boolean"),
         ({"query": "valid", "distance_threshold": -0.01}, r"greater than or equal to 0"),
         ({"query": "valid", "distance_threshold": 2.01}, r"less than or equal to 2"),
-        ({"query": "valid", "max_chunks_per_budget": 0}, r"greater than or equal to 1"),
-        ({"query": "valid", "max_chunks_per_budget": MAX_SEARCH_K + 1}, r"less than or equal to 50"),
+        ({"query": "valid", "max_chunks_per_document": 0}, r"greater than or equal to 1"),
+        ({"query": "valid", "max_chunks_per_document": MAX_SEARCH_K + 1}, r"less than or equal to 50"),
+        ({"query": "valid", "max_chunks_per_budget": 2}, r"Extra inputs"),
+        ({"query": "valid", "collections": ["historical_budget"]}, r"Extra inputs"),
         ({"query": "valid", "k": 5, "extra_field": True}, r"Extra inputs"),
     ],
     ids=[
@@ -72,8 +86,10 @@ def test_search_request_defaults_and_whitespace_stripping() -> None:
         "invalid-transform-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
-        "max-chunks-per-budget-zero",
-        "max-chunks-per-budget-above-max",
+        "max-chunks-per-document-zero",
+        "max-chunks-per-document-above-max",
+        "legacy-max-chunks-per-budget-rejected",
+        "removed-collections-field",
         "extra-field",
     ],
 )
@@ -102,6 +118,7 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
             "document_id": 2,
             "chunk_type": "budget_component",
             "content": "FastAPI OAuth2 service",
+            "document_type": "historical_budget",
             "distance": 0.125,
             "metadata": {"strategy": "structural"},
             "source_path": "budgets/bud-1.json",
@@ -114,6 +131,7 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
             "document_id": 3,
             "chunk_type": "budget_component",
             "content": "HL7 FHIR R4 mapping",
+            "document_type": "meeting_transcript",
             "distance": None,
             "score": 0.016393,
             "metadata": {},
@@ -130,6 +148,10 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
         results=[result, fts_only_result],
     )
     assert response.mode == "hybrid"
+    assert response.routing_level == "none"
+    assert response.document_types_searched == []
+    assert response.routing_reason == ""
+    assert response.routing_time_ms == 0
     assert response.transform_technique_used == "passthrough"
     assert response.sub_queries == []
     assert response.transform_time_ms == 0
@@ -139,11 +161,13 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
     assert response.rerank_time_ms == 0
     assert response.low_confidence is False
     assert response.results[0].chunk_id == 10
+    assert response.results[0].document_type == "historical_budget"
     assert response.results[0].score is None
     assert response.results[0].rerank_score is None
     assert response.results[0].source_path == "budgets/bud-1.json"
     assert response.results[0].document_metadata["budget_id"] == "BUD-1"
     assert response.results[1].distance is None
+    assert response.results[1].document_type == "meeting_transcript"
     assert response.results[1].score == pytest.approx(0.016393)
     assert response.results[1].rerank_score is None
     assert response.results[1].source_path is None
@@ -155,6 +179,7 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
             "document_id": 4,
             "chunk_type": "budget_component",
             "content": "Cross-encoder reranked hit",
+            "document_type": "historical_budget",
             "distance": 0.2,
             "score": 0.03,
             "rerank_score": 4.25,
@@ -166,7 +191,7 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
         SearchResponse(query="OAuth2", k=5, search_time_ms=10, rerank_time_ms=-1)
 
     with pytest.raises(ValidationError, match=r"greater than or equal to 0"):
-        SearchResponse(query="OAuth2", k=5, search_time_ms=10, transform_time_ms=-1)
+        SearchResponse(query="OAuth2", k=5, search_time_ms=10, routing_time_ms=-1)
 
     with pytest.raises(ValidationError, match=r"Extra inputs"):
         SearchResult.model_validate(
@@ -175,6 +200,7 @@ def test_search_response_and_result_forbid_extra_fields() -> None:
                 "document_id": 2,
                 "chunk_type": "budget_component",
                 "content": "FastAPI OAuth2 service",
+                "document_type": "historical_budget",
                 "distance": 0.125,
                 "unexpected": "nope",
             }
@@ -191,7 +217,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
         {
             "query": "API authentication",
             "filters": {
-                "document_type": "  historical_budget  ",
+                "document_types": ["historical_budget"],
                 "chunk_types": ["  budget_component  ", "budget_segment"],
                 "client_sectors": ["finance", "healthcare"],
                 "complexity": "high",
@@ -203,7 +229,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
         }
     )
     assert req.filters is not None
-    assert req.filters.document_type == "historical_budget"
+    assert req.filters.document_types == ["historical_budget"]
     assert req.filters.chunk_types == ["budget_component", "budget_segment"]
     assert req.filters.client_sectors == ["finance", "healthcare"]
     assert req.filters.complexity == "high"
@@ -214,7 +240,7 @@ def test_search_filters_valid_stripping_and_active_field_names() -> None:
         "client_sectors",
         "complexity",
         "country",
-        "document_type",
+        "document_types",
         "main_technology",
         "year_max",
         "year_min",
@@ -242,7 +268,9 @@ def test_search_filters_empty_object_and_exact_year_bounds() -> None:
         ({"year": 2024}, r"Extra inputs"),
         ({"client_sector": "finance"}, r"Extra inputs"),
         ({"chunk_type": "budget_component"}, r"Extra inputs"),
-        ({"document_type": "   "}, r"at least 1 character"),
+        ({"document_type": "historical_budget"}, r"Extra inputs"),
+        ({"document_types": []}, r"at least 1 item"),
+        ({"document_types": ["historical_budget", "unknown_type"]}, r"Input should be"),
         ({"main_technology": ""}, r"at least 1 character"),
         ({"year_min": 1999}, r"greater than or equal to 2000"),
         ({"year_max": 2101}, r"less than or equal to 2100"),
@@ -259,7 +287,9 @@ def test_search_filters_empty_object_and_exact_year_bounds() -> None:
         "removed-year-field",
         "removed-singular-client-sector",
         "removed-singular-chunk-type",
-        "blank-document-type",
+        "removed-singular-document-type",
+        "empty-document-types",
+        "blank-document-types-entry",
         "empty-main-technology",
         "year-min-below-bound",
         "year-max-above-bound",

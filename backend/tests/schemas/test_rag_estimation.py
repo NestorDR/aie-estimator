@@ -224,6 +224,7 @@ def test_assemble_result_preserves_kept_chunks_and_counts() -> None:
         chunk_id=7,
         document_id=2,
         chunk_type="budget_component",
+        document_type="historical_budget",
         content="OAuth2 gateway",
         distance=0.18,
     )

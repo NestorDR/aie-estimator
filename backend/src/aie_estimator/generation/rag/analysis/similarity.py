@@ -8,7 +8,6 @@ while preserving explicit guards for zero-norm and mismatched-dimension vectors.
 """
 
 # --- Python Standard Library ---
-from collections.abc import Sequence
 import math
 
 
@@ -35,22 +34,29 @@ def cosine_similarity(vector_a: list[float], vector_b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
-def percentile(values: Sequence[float | int], percentile_rank: float) -> float:
+def percentile(values: list[int | float], percentile_rank: float) -> float:
     """
-    Compute the nearest-rank percentile of a numeric sequence.
+    Find the cutoff value in a list of numbers that leaves a given percentage of items at or below it.
 
-    Returns ``0.0`` when ``values`` is empty so summary stats degrade cleanly on zero-chunk results.
+    Sorts the numbers from smallest to largest and picks the real value at that percentage mark
+    (returns ``0.0`` when the list is empty).
 
-    :param values: Sequence of numeric values.
-    :param percentile_rank: Target percentile in ``[0.0, 100.0]``.
+    :param values: List of numbers.
+    :param percentile_rank: Percentage cutoff between ``0.0`` and ``100.0`` used to calculate the 
+                            cutoff value (for example, p95 latency or a chunk split threshold).
 
-    :return: Nearest-rank percentile value as a float, or ``0.0`` if ``values`` is empty.
-    :raises ValueError: If ``percentile_rank`` is outside ``[0.0, 100.0]``.
+    :return: Cutoff value from the list as a float, or ``0.0`` when the list is empty.
+    :raises ValueError: If the percentage cutoff is outside ``0.0``..``100.0``.
     """
     if not 0.0 <= percentile_rank <= 100.0:
         raise ValueError(f"percentile_rank must be in [0.0, 100.0] (got {percentile_rank}).")
     if not values:
         return 0.0
-    ordered = sorted(values)
-    # Nearest-rank index floors (p/100)*(n-1) so thresholds always match an observed value without interpolation.
-    return float(ordered[int((percentile_rank / 100.0) * (len(ordered) - 1))])
+    
+    # Sort the values from smallest to largest in a list.
+    ordered: list[int | float] = sorted(values)
+
+    # Find the position that leaves percentile_rank % of values to its left,
+    # and return that last value at or below the mark as the threshold.
+    index: int = int((percentile_rank / 100.0) * (len(ordered) - 1))
+    return float(ordered[index])

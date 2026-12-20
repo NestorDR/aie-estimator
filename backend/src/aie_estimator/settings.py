@@ -41,7 +41,7 @@ DEFAULT_HNSW_EF_SEARCH: Final[int] = 40
 IterativeScanMode = Literal["off", "strict_order", "relaxed_order"]
 
 DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD: Final[float] = 0.6
-DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET: Final[int] = 2
+DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT: Final[int] = 2
 # Candidate chunk count fetched before optional cross-encoder reranking narrows results down to top-k.
 DEFAULT_RETRIEVAL_RECALL_TOP_K: Final[int] = 50
 # RRF (Reciprocal Rank Fusion): Combines ranked lists from multiple retrieval methods (e.g. vector search and full-text search)
@@ -127,9 +127,14 @@ class Settings(BaseSettings):
 
     # Retrieval discipline settings (RAG pipeline)
     retrieval_distance_threshold: float = Field(default=DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD, ge=0.0, le=2.0)
-    retrieval_max_chunks_per_budget: int = Field(default=DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET, ge=1)
+    retrieval_max_chunks_per_document: int = Field(default=DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT, ge=1)
     retrieval_recall_top_k: int = Field(default=DEFAULT_RETRIEVAL_RECALL_TOP_K, ge=1, le=200)
     retrieval_rrf_k: int = Field(default=DEFAULT_RETRIEVAL_RRF_K, ge=1, le=1000)
+
+    # Query routing settings (RAG pipeline)
+    routing_enabled: bool = False
+    router_model: str = DEFAULT_FAST_PROFILE
+    router_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
 
     # Cross-encoder reranking settings (RAG pipeline)
     reranker_enabled: bool = False

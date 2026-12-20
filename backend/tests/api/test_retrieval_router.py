@@ -67,6 +67,7 @@ def _build_client(
                 id=11,
                 document_id=3,
                 source_path="budgets/bud-11.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-11"},
                 chunk_type="budget_component",
                 content="OAuth2 SSO module effort",

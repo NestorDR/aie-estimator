@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 import structlog
 
 # --- App modules ---
+from aie_estimator.schemas.embeddings import DocumentType
 from aie_estimator.schemas.search import SearchFilters, SearchMode
 from aie_estimator.settings import DEFAULT_HNSW_EF_SEARCH, DEFAULT_RETRIEVAL_RRF_K, IterativeScanMode
 
@@ -46,7 +47,7 @@ class Document(BaseModel):
 
     id: int
     source_path: str
-    document_type: str
+    document_type: DocumentType
     ingested_at: datetime
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -81,6 +82,7 @@ class ChunkMatch(ChunkBaseModel):
     id: int
     document_id: int
     source_path: str
+    document_type: DocumentType
     document_metadata: dict[str, Any] = Field(default_factory=dict)
     # Cosine distance from the query vector (0 = identical, 2 = opposite; lower is better).
     # Always set in vector mode; can be None in hybrid mode when a chunk matched only by keyword search.
@@ -117,7 +119,7 @@ _INSERT_CHUNK_SQL: Final[Composed] = SQL(
 # Single-expression ORDER BY matches ix_chunks_embedding_hnsw_halfvec_cosine for HNSW Index Scan eligibility.
 # Unconditional INNER JOIN keeps one SQL shape for both unfiltered and filtered searches.
 _SEARCH_CHUNKS_SELECT_SQL: Final[Composed] = SQL(
-    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.document_type, d.metadata AS document_metadata, "
     "c.chunk_type, c.content, c.metadata, "
     "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance "
     "FROM {chunks_table} c "
@@ -165,7 +167,7 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "SELECT plainto_tsquery('english', %(query_text)s) AS query_text_tsquery"
     "), "
     "vector_candidates_cte AS ("
-    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.document_type, d.metadata AS document_metadata, "
     "c.chunk_type, c.content, c.metadata, "
     "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s AS distance, "
     "ROW_NUMBER() OVER (ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC) AS vec_rank "
@@ -176,7 +178,7 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "LIMIT %(candidate_limit)s"
     "), "
     "fts_candidates_cte AS ("
-    "SELECT c.id, c.document_id, d.source_path, d.metadata AS document_metadata, "
+    "SELECT c.id, c.document_id, d.source_path, d.document_type, d.metadata AS document_metadata, "
     "c.chunk_type, c.content, c.metadata, "
     "ROW_NUMBER() OVER ("
     "ORDER BY ts_rank_cd(to_tsvector('english', c.content), query_text_search_cte.query_text_tsquery) DESC, c.id ASC"
@@ -192,6 +194,7 @@ _HYBRID_SEARCH_TEMPLATE_SQL: Final[SQL] = SQL(
     "COALESCE(v.id, f.id) AS id, "
     "COALESCE(v.document_id, f.document_id) AS document_id, "
     "COALESCE(v.source_path, f.source_path) AS source_path, "
+    "COALESCE(v.document_type, f.document_type) AS document_type, "
     "COALESCE(v.document_metadata, f.document_metadata) AS document_metadata, "
     "COALESCE(v.chunk_type, f.chunk_type) AS chunk_type, "
     "COALESCE(v.content, f.content) AS content, "
@@ -222,9 +225,9 @@ def _build_filter_predicates(filters: SearchFilters | None) -> tuple[list[SQL], 
     if filters.chunk_types is not None:
         predicates.append(SQL("c.chunk_type = ANY(%(chunk_types)s)"))
         filter_params["chunk_types"] = list(filters.chunk_types)
-    if filters.document_type is not None:
-        predicates.append(SQL("d.document_type = %(document_type)s"))
-        filter_params["document_type"] = filters.document_type
+    if filters.document_types is not None:
+        predicates.append(SQL("d.document_type = ANY(%(document_types)s)"))
+        filter_params["document_types"] = list(filters.document_types)
 
     # Combine single-value document metadata filters into one JSONB check (@> means "contains") so PostgreSQL can use the GIN index.
     doc_contains = {
@@ -385,7 +388,7 @@ class VectorStoreRepository:
         self,
         *,
         source_path: str,
-        document_type: str,
+        document_type: DocumentType,
         doc_metadata: dict[str, Any],
         chunks: list[ChunkInsert],
     ) -> int:
@@ -393,19 +396,17 @@ class VectorStoreRepository:
         Persist one document row and all its chunk rows atomically in a single transaction.
 
         :param source_path: Canonical unique source identifier.
-        :param document_type: Document category (e.g., ``historical_budget``, ``transcript``).
+        :param document_type: Document category (e.g., ``historical_budget``, ``meeting_transcript``).
         :param doc_metadata: JSONB metadata attached to the document row.
         :param chunks: Ordered chunk records to batch-insert under the document.
 
         :return: Created ``public.documents.id``.
-        :raises ValueError: If ``source_path`` or ``document_type`` is blank.
+        :raises ValueError: If ``source_path`` is blank.
         :raises DuplicateDocumentError: If ``source_path`` already exists in ``public.documents``.
         :raises RuntimeError: If conflict resolution fails to locate the colliding document row.
         """
         if not source_path.strip():
             raise ValueError("source_path cannot be empty.")
-        if not document_type.strip():
-            raise ValueError("document_type cannot be empty.")
 
         # Re-query within the same un-aborted transaction because ON CONFLICT DO NOTHING suppresses RETURNING id on collisions.
         async with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:

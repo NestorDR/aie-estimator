@@ -38,6 +38,7 @@ from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.query_transform import QueryTransformer
 from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
+from aie_estimator.generation.rag.router import QueryRouter
 from aie_estimator.schemas.embeddings import ChunkingStrategy
 from aie_estimator.settings import Settings
 from aie_estimator.utils.constants import PROVIDER_PREFIXES
@@ -176,7 +177,7 @@ def get_semantic_retriever(
         iterative_scan=settings.hnsw_iterative_scan,
         ef_search=settings.hnsw_ef_search,
         distance_threshold=settings.retrieval_distance_threshold,
-        max_chunks_per_budget=settings.retrieval_max_chunks_per_budget,
+        max_chunks_per_document=settings.retrieval_max_chunks_per_document,
     )
 
 
@@ -214,6 +215,24 @@ def get_query_transformer(
         model=settings.query_transform_model,
         max_tokens=settings.query_transform_max_tokens,
         max_subqueries=settings.query_transform_max_subqueries,
+    )
+
+
+def get_query_router(
+    settings: Settings = Depends(get_settings),
+) -> QueryRouter | None:
+    """
+    Construct the ``QueryRouter`` when at least one chat LLM provider key is configured.
+
+    :param settings: Application settings providing router model, token budget, and provider API keys.
+
+    :return: Configured ``QueryRouter``, or ``None`` when no chat LLM key is set.
+    """
+    if not _has_any_llm_api_key(settings):
+        return None
+    return QueryRouter(
+        model=settings.router_model,
+        max_tokens=settings.router_max_tokens,
     )
 
 

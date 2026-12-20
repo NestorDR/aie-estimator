@@ -288,3 +288,18 @@ def render_query_transform_prompt(
     user = _ENV.get_template("query_transform/v1/user.j2").render(query=query)
     return system, user
 
+
+def render_query_routing_prompt(*, query: str) -> tuple[str, str]:
+    """
+    Render system and user prompts for closed-set multi-document-type query routing.
+
+    :param query: Raw natural-language search query to route across document types.
+
+    :return: Tuple of ``(system_prompt, user_prompt)`` ready for structured ``RouteClassification`` dispatch.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for ``query_routing/v1`` do not exist.
+    :raises jinja2.exceptions.UndefinedError: If required ``query`` context is missing during rendering.
+    """
+    system = _ENV.get_template("query_routing/v1/system.j2").render()
+    user = _ENV.get_template("query_routing/v1/user.j2").render(query=query)
+    return system, user
+

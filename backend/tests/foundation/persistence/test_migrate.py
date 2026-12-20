@@ -54,6 +54,14 @@ from aie_estimator.settings import Environment, Settings
             "0007_pg_stat_statements_extension.sql",
             ("CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",),
         ),
+        (
+            "0008_documents_document_type_index.sql",
+            (
+                "-- migrate: no-transaction",
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_documents_document_type",
+                "ON public.documents (document_type)",
+            ),
+        ),
     ],
 )
 def test_list_migration_scripts_includes_ordered_pure_sql_scripts(

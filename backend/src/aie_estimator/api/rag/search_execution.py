@@ -8,6 +8,8 @@ identical without duplicating router logic.
 """
 
 # --- Python Standard Library ---
+import asyncio
+import time
 from typing import Final
 
 # --- Third Party Libraries ---
@@ -18,10 +20,17 @@ import psycopg
 import structlog
 
 # --- App modules ---
-from aie_estimator.generation.rag.query_transform import QueryTransformer
+from aie_estimator.generation.rag.query_transform import QueryTransformResult, QueryTransformer
 from aie_estimator.generation.rag.retriever import (
     RetrieverUnavailableError,
     SemanticRetriever,
+)
+from aie_estimator.generation.rag.router import (
+    QueryRouter,
+    RoutingDecision,
+    fallback_all_document_types,
+    resolve_explicit_route,
+    resolve_rules_route,
 )
 from aie_estimator.schemas.search import (
     FusionStrategy,
@@ -47,75 +56,148 @@ _ERROR_MAP: Final[tuple[tuple[type[Exception], str, int, str], ...]] = (
 )
 
 
-async def _run_search(
+def _resolve_non_explicit_route_without_llm(query: str) -> RoutingDecision:
+    """
+    Resolve Level 1 rules or fail open to Level 3 when no chat LLM router is configured.
+
+    :param query: Raw natural-language search query.
+
+    :return: Rules-matched or all-document-types fallback ``RoutingDecision``.
+    """
+    rules_decision = resolve_rules_route(query)
+    if rules_decision is not None:
+        return rules_decision
+    log.warning("query_routing_skipped", reason="credentials_unconfigured")
+    return fallback_all_document_types()
+
+
+async def _prepare_query_and_route(
     *,
     request: SearchRequest,
-    retriever: SemanticRetriever,
+    settings: Settings,
     effective_transform: bool,
     query_transformer: QueryTransformer | None,
-) -> tuple[SearchResponse, str]:
+    query_router: QueryRouter | None,
+) -> tuple[QueryTransformResult | None, RoutingDecision, int]:
     """
-    Optionally transform ``request.query``, dispatch single or fused multi-query retrieval, and normalize the response.
+    Resolve document-type routing and optional query transformation, running LLM stages concurrently when both apply.
 
     :param request: Validated search request payload.
-    :param retriever: ``SemanticRetriever`` bound to the vector store.
-    :param effective_transform: Resolved boolean indicating whether query transformation is active.
-    :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unconfigured).
+    :param settings: Application settings providing ``routing_enabled``.
+    :param effective_transform: Whether query transformation is active for this request.
+    :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unset).
+    :param query_router: Optional ``QueryRouter`` (``None`` when chat LLM keys are unset).
 
-    :return: Tuple of normalized ``SearchResponse`` and ``fusion_strategy`` telemetry label.
+    :return: Tuple of ``(transform_result, routing_decision, wall_clock_prep_ms)``.
     """
-    transform_technique: TransformStrategy = "passthrough"
-    sub_queries: list[str] = []
-    transform_time_ms = 0
-    fusion_strategy = "none"
+    document_types = request.filters.document_types if request.filters is not None else None
+    explicit_decision = resolve_explicit_route(document_types)
 
     if effective_transform and query_transformer is None:
         # Search only needs embeddings + PostgreSQL, so missing chat LLM keys fail open to single-query search.
         log.warning("query_transform_skipped", reason="credentials_unconfigured")
+
+    if explicit_decision is not None:
+        routing_decision = explicit_decision
+    elif not settings.routing_enabled:
+        routing_decision = RoutingDecision(targets=[], level="none", reason="", routing_time_ms=0)
+    elif query_router is None:
+        routing_decision = _resolve_non_explicit_route_without_llm(request.query)
     elif effective_transform and query_transformer is not None:
+        prep_started_at = time.perf_counter()
+        transform_result, routing_decision = await asyncio.gather(
+            query_transformer.transform(request.query),
+            query_router.route(request.query),
+        )
+        # Use wall-clock prep duration rather than summing transform_time_ms + routing_time_ms because both ran concurrently.
+        prep_time_ms = int((time.perf_counter() - prep_started_at) * 1000)
+        return transform_result, routing_decision, prep_time_ms
+    else:
+        routing_decision = await query_router.route(request.query)
+        return None, routing_decision, routing_decision.routing_time_ms
+
+    if effective_transform and query_transformer is not None:
         transform_result = await query_transformer.transform(request.query)
+        return transform_result, routing_decision, transform_result.transform_time_ms
+
+    return None, routing_decision, 0
+
+
+async def _run_search(
+    *,
+    request: SearchRequest,
+    retriever: SemanticRetriever,
+    settings: Settings,
+    effective_transform: bool,
+    query_transformer: QueryTransformer | None,
+    query_router: QueryRouter | None,
+) -> tuple[SearchResponse, str]:
+    """
+    Optionally route and transform ``request.query``, dispatch retrieval, and normalize the response.
+
+    :param request: Validated search request payload.
+    :param retriever: ``SemanticRetriever`` bound to the vector store.
+    :param settings: Application settings providing ``routing_enabled``.
+    :param effective_transform: Resolved boolean indicating whether query transformation is active.
+    :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unconfigured).
+    :param query_router: Optional ``QueryRouter`` (``None`` when chat LLM keys are unconfigured).
+
+    :return: Tuple of normalized ``SearchResponse`` and ``fusion_strategy`` telemetry label.
+    """
+    transform_result, routing_decision, prep_time_ms = await _prepare_query_and_route(
+        request=request,
+        settings=settings,
+        effective_transform=effective_transform,
+        query_transformer=query_transformer,
+        query_router=query_router,
+    )
+
+    transform_technique: TransformStrategy = "passthrough"
+    sub_queries: list[str] = []
+    transform_time_ms = 0
+    if transform_result is not None:
         transform_technique = transform_result.technique
         transform_time_ms = transform_result.transform_time_ms
         if transform_technique != "passthrough":
             sub_queries = transform_result.sub_queries
 
-    if sub_queries:
-        fusion: FusionStrategy = "rrf" if transform_technique == "expansion" else "round_robin"
-        fusion_strategy = fusion if len(sub_queries) > 1 else "none"
-        # Pass request.query as rerank_query so cross-encoder scores reflect the caller's original wording rather than sub-queries.
-        response = await retriever.search_by_queries(
-            sub_queries,
-            k=request.k,
-            mode=request.mode,
-            filters=request.filters,
-            distance_threshold=request.distance_threshold,
-            max_chunks_per_budget=request.max_chunks_per_budget,
-            rerank=request.rerank,
-            fusion=fusion,
-            rerank_query=request.query,
-        )
-    else:
-        response = await retriever.search(
-            query=request.query,
-            k=request.k,
-            mode=request.mode,
-            filters=request.filters,
-            distance_threshold=request.distance_threshold,
-            max_chunks_per_budget=request.max_chunks_per_budget,
-            rerank=request.rerank,
-        )
+    targets = routing_decision.targets
+    fusion: FusionStrategy = "rrf" if transform_technique == "expansion" else "round_robin"
+    fusion_strategy = fusion if len(sub_queries) > 1 else "none"
 
-    if transform_time_ms == 0 and not sub_queries and response.query == request.query:
+    # search_by_queries already delegates 1-query / <=1-type inputs to search() and fans out multi-type lookups.
+    response = await retriever.search_by_queries(
+        sub_queries or [request.query],
+        k=request.k,
+        mode=request.mode,
+        filters=request.filters,
+        distance_threshold=request.distance_threshold,
+        max_chunks_per_document=request.max_chunks_per_document,
+        rerank=request.rerank,
+        fusion=fusion,
+        rerank_query=request.query,
+        document_types=targets or None,
+    )
+
+    if (
+        routing_decision.level == "none"
+        and prep_time_ms == 0
+        and not sub_queries
+        and response.query == request.query
+    ):
         return response, fusion_strategy
 
-    # Normalize query back to caller text (including single-subquery delegation) and include transform latency.
     normalized = response.model_copy(
         update={
             "query": request.query,
+            "routing_level": routing_decision.level,
+            "document_types_searched": targets,
+            "routing_reason": routing_decision.reason,
+            "routing_time_ms": routing_decision.routing_time_ms,
             "transform_technique_used": transform_technique,
             "sub_queries": sub_queries,
             "transform_time_ms": transform_time_ms,
-            "search_time_ms": response.search_time_ms + transform_time_ms,
+            "search_time_ms": response.search_time_ms + prep_time_ms,
         }
     )
     return normalized, fusion_strategy
@@ -126,14 +208,16 @@ async def execute_search(
     retriever: SemanticRetriever,
     settings: Settings,
     query_transformer: QueryTransformer | None = None,
+    query_router: QueryRouter | None = None,
 ) -> SearchResponse:
     """
     Execute semantic or hybrid chunk retrieval with ``rag.search`` tracing and sanitized HTTP errors.
 
     :param request: Validated search request containing ``query``, ``k``, ``mode``, and optional ``filters``.
     :param retriever: ``SemanticRetriever`` wired via FastAPI DI (Dependency Injection).
-    :param settings: Application settings providing embedding and query transformation defaults.
+    :param settings: Application settings providing embedding, routing, and query transformation defaults.
     :param query_transformer: Optional ``QueryTransformer`` (``None`` when chat LLM keys are unconfigured).
+    :param query_router: Optional ``QueryRouter`` (``None`` when chat LLM keys are unconfigured).
 
     :return: ``SearchResponse`` with ranked ``SearchResult`` items (empty list if corpus is empty).
     :raises HTTPException: 503 if DB/embedder is unavailable or rate-limited, 502 on
@@ -154,6 +238,7 @@ async def execute_search(
         span.set_attribute("search.k", request.k)
         span.set_attribute("search.rerank", effective_rerank)
         span.set_attribute("search.transform", effective_transform)
+        span.set_attribute("search.routing_enabled", settings.routing_enabled)
         span.set_attribute("search.query_length", query_length)
         span.set_attribute("search.model", settings.embedding_model)
         span.set_attribute("search.ef_search", retriever.ef_search)
@@ -178,8 +263,10 @@ async def execute_search(
             response, fusion_strategy = await _run_search(
                 request=request,
                 retriever=retriever,
+                settings=settings,
                 effective_transform=effective_transform,
                 query_transformer=query_transformer,
+                query_router=query_router,
             )
         except RetrieverUnavailableError as e:
             # Expected unconfigured state (OPENAI_API_KEY or reranker unset): log reason without recording a span exception.
@@ -205,6 +292,9 @@ async def execute_search(
             )
             raise HTTPException(status_code=status_code, detail=detail) from e
 
+        span.set_attribute("search.routing_level", response.routing_level)
+        span.set_attribute("search.document_types_searched", tuple(response.document_types_searched))
+        span.set_attribute("search.routing_time_ms", response.routing_time_ms)
         span.set_attribute("search.transform_technique", response.transform_technique_used)
         span.set_attribute("search.sub_query_count", len(response.sub_queries))
         span.set_attribute("search.transform_time_ms", response.transform_time_ms)
@@ -225,6 +315,9 @@ async def execute_search(
             sub_query_count=len(response.sub_queries),
             transform_time_ms=response.transform_time_ms,
             fusion_strategy=fusion_strategy,
+            routing_level=response.routing_level,
+            document_types_searched=response.document_types_searched,
+            routing_time_ms=response.routing_time_ms,
             results_count=len(response.results),
             search_time_ms=response.search_time_ms,
             embedding_time_ms=response.embedding_time_ms,

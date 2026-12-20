@@ -88,11 +88,14 @@ class SemanticChunker:
                 sentence_tokens = sum(count_tokens(sentence) for sentence in sentences)
                 extra_cost_usd += estimate_cost(self._embedding_model, sentence_tokens, 0) or 0.0
 
-                distances = [
+                # Cosine distance between each sentence and the next (0 = same meaning, 2 = opposite).
+                distances: list[float] = [
                     1.0 - cosine_similarity(vectors[i], vectors[i + 1])
                     for i in range(len(vectors) - 1)
                 ]
-                threshold = percentile(distances, self._breakpoint_percentile)
+                
+                # Distance threshold that determines whether two consecutive sentences stay together or split into a new chunk.
+                threshold: float = percentile(distances, self._breakpoint_percentile)
 
                 # Each completed sentence group in `groups` becomes one Chunk.
                 groups = []

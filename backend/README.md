@@ -55,6 +55,9 @@ auto\verify_reranker_s10.cmd
 # Benchmark vector vs. hybrid retrieval with and without cross-encoder reranking (A/B/C/D)
 auto\eval_reranking_s10.cmd --runs 3 --k 5
 # or: uv run python scripts/eval_reranking_s10.py --runs 3 --k 5
+
+# Idempotently seed multi-family RAG samples (transcripts, technical docs, task_corpus budgets)
+uv run python scripts/ingest_multi_index_s10.py
 ```
 
 ## Code Quality & Tests

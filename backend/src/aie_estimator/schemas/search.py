@@ -14,11 +14,12 @@ from typing import Any, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # --- App modules ---
-from aie_estimator.schemas.embeddings import Complexity, Sector
+from aie_estimator.schemas.embeddings import Complexity, DocumentType, Sector
 
 DEFAULT_SEARCH_K: Final[int] = 5
 MAX_SEARCH_K: Final[int] = 50
 SearchMode = Literal["vector", "hybrid"]
+
 # Query rewrite path chosen before search:
 # - "passthrough": short queries (< 6 words), disabled transform, or LLM fallback; searches the original query as-is.
 # - "expansion": single-topic queries (6-24 words); generates 1-4 paraphrases fused with RRF to reward consensus.
@@ -30,6 +31,14 @@ TransformStrategy = Literal["passthrough", "expansion", "decomposition"]
 # - "round_robin": position-by-position interleaving; used for "decomposition" and RagEstimator so every topic gets top slots.
 FusionStrategy = Literal["rrf", "round_robin"]
 
+# Document-type routing tier recorded in SearchResponse.routing_level:
+# - "none": Routing disabled and no filters.document_types supplied; runs one unfiltered query across all rows.
+# - "explicit": Caller supplied filters.document_types directly (bypassing rules and the LLM classifier).
+# - "rules": Level 1 deterministic English regex rules matched one or more document types.
+# - "classifier": Level 2 LLM classifier selected target document types with a short justification.
+# - "fallback": No rule or classifier signal resolved (or credentials were missing); searches all document types.
+RoutingLevel = Literal["none", "explicit", "rules", "classifier", "fallback"]
+
 
 class SearchFilters(BaseModel):
     """
@@ -40,10 +49,10 @@ class SearchFilters(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    document_type: str | None = Field(
+    document_types: list[DocumentType] | None = Field(
         default=None,
         min_length=1,
-        description="Filter by document type (for example, 'historical_budget').",
+        description="Filter by one or more document types ('historical_budget', 'meeting_transcript', or 'technical_doc'). Omit or pass null to match any document type.",
     )
     chunk_types: list[str] | None = Field(
         default=None,
@@ -137,11 +146,11 @@ class SearchRequest(BaseModel):
         le=2.0,
         description="Optional maximum cosine distance cutoff (0.0-2.0) overriding the default threshold.",
     )
-    max_chunks_per_budget: int | None = Field(
+    max_chunks_per_document: int | None = Field(
         default=None,
         ge=1,
         le=MAX_SEARCH_K,
-        description="Optional maximum chunks per parent budget during initial diversity selection (1-50).",
+        description="Optional maximum chunks per parent document during initial diversity selection (1-50).",
     )
     filters: SearchFilters | None = Field(
         default=None,
@@ -158,6 +167,9 @@ class SearchResult(BaseModel):
     document_id: int = Field(ge=1, description="Identifier of the parent document.")
     chunk_type: str = Field(min_length=1, description="Category of the matched chunk.")
     content: str = Field(min_length=1, description="Text content of the matched chunk.")
+    document_type: DocumentType = Field(
+        description="Document type of the parent source document.",
+    )
     # Behavior across SearchMode:
     # - mode="vector": results are ordered by ascending cosine distance (lower is closer; tiny negative floats
     #   like -1e-16 can occur from rounding on identical vectors), and `score` is always None.
@@ -197,6 +209,23 @@ class SearchResponse(BaseModel):
     k: int = Field(ge=1, le=MAX_SEARCH_K, description="Requested maximum result count.")
     mode: SearchMode = Field(default="vector", description="Retrieval strategy executed for this response.")
     search_time_ms: int = Field(ge=0, description="End-to-end search latency in milliseconds.")
+    routing_level: RoutingLevel = Field(
+        default="none",
+        description="Routing tier that resolved target document types ('none', 'explicit', 'rules', 'classifier', or 'fallback').",
+    )
+    document_types_searched: list[DocumentType] = Field(
+        default_factory=list,
+        description="Target document types searched for this response; empty when routing did not narrow document types.",
+    )
+    routing_reason: str = Field(
+        default="",
+        description="Short explanation of the document-type routing decision, or empty string when skipped.",
+    )
+    routing_time_ms: int = Field(
+        default=0,
+        ge=0,
+        description="Time spent routing the query across document types in milliseconds.",
+    )
     transform_technique_used: TransformStrategy = Field(
         default="passthrough",
         description="Query transformation strategy executed before retrieval.",

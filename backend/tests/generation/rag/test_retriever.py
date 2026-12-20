@@ -34,6 +34,7 @@ def _make_match(
     chunk_type: str = "budget_component",
     content: str = "Sample component",
     metadata: dict[str, Any] | None = None,
+    document_type: str = "historical_budget",
     source_path: str | None = None,
     document_metadata: dict[str, Any] | None = None,
 ) -> ChunkMatch:
@@ -42,6 +43,7 @@ def _make_match(
         id=chunk_id,
         document_id=document_id,
         source_path=source_path or f"budgets/doc-{document_id}.json",
+        document_type=document_type,
         document_metadata=document_metadata if document_metadata is not None else {"budget_id": f"BUD-{document_id}"},
         chunk_type=chunk_type,
         content=content,
@@ -177,7 +179,7 @@ async def test_semantic_retriever_raises_when_embedder_is_none() -> None:
 @pytest.mark.anyio
 async def test_semantic_retriever_forwards_overrides_and_skips_overfetch_when_cap_meets_k() -> None:
     """
-    GIVEN per-request distance_threshold and max_chunks_per_budget >= k
+    GIVEN per-request distance_threshold and max_chunks_per_document >= k
     WHEN SemanticRetriever.search is awaited
     THEN overrides are forwarded and repository fetch_k equals k without unnecessary over-fetching.
     """
@@ -191,19 +193,19 @@ async def test_semantic_retriever_forwards_overrides_and_skips_overfetch_when_ca
         iterative_scan="relaxed_order",
         ef_search=100,
         distance_threshold=0.6,
-        max_chunks_per_budget=2,
+        max_chunks_per_document=2,
     )
     assert retriever.iterative_scan == "relaxed_order"
     assert retriever.ef_search == 100
     assert retriever.distance_threshold == pytest.approx(0.6)
-    assert retriever.max_chunks_per_budget == 2
+    assert retriever.max_chunks_per_document == 2
 
     response = await retriever.search(
         query="Banking API",
         k=3,
         filters=filters,
         distance_threshold=0.45,
-        max_chunks_per_budget=3,
+        max_chunks_per_document=3,
     )
 
     assert response.results == []
@@ -303,7 +305,7 @@ def test_select_diverse_matches_soft_cap_and_round_robin_backfill(
     """
     GIVEN ranked ChunkMatch rows across one or more documents
     WHEN _select_diverse_matches runs with soft cap and target k
-    THEN pass 1 enforces max_chunks_per_budget and subsequent passes backfill round-robin up to k.
+    THEN pass 1 enforces max_chunks_per_document and subsequent passes backfill round-robin up to k.
 
     :param doc_sequence: Ordered document_id per ranked chunk (chunk IDs are 1..N).
     :param k: Target result count.
@@ -311,7 +313,7 @@ def test_select_diverse_matches_soft_cap_and_round_robin_backfill(
     :param expected_ids: Expected selected chunk_id order.
     """
     matches = [_make_match(idx, doc_id, distance=0.1 * idx) for idx, doc_id in enumerate(doc_sequence, start=1)]
-    selected = _select_diverse_matches(matches, k=k, max_chunks_per_budget=cap)
+    selected = _select_diverse_matches(matches, k=k, max_chunks_per_document=cap)
     assert [m.id for m in selected] == expected_ids
 
 
@@ -377,7 +379,7 @@ async def test_search_by_queries_single_query_delegates_without_embed_many() -> 
 @pytest.mark.anyio
 async def test_search_by_queries_round_robin_interleaves_topics_and_enforces_budget_cap() -> None:
     """
-    GIVEN 3 sub-queries returning overlapping chunk IDs and >max_chunks_per_budget hits from doc 1
+    GIVEN 3 sub-queries returning overlapping chunk IDs and >max_chunks_per_document hits from doc 1
     WHEN SemanticRetriever.search_by_queries runs with default fusion='round_robin'
     THEN embed_many is called once, lookups run concurrently, round-robin preserves per-topic top slots, and budget cap applies once.
     """
@@ -406,7 +408,7 @@ async def test_search_by_queries_round_robin_interleaves_topics_and_enforces_bud
 
     repository.search_by_cosine_distance = AsyncMock(side_effect=_concurrent_cosine)
     filters = SearchFilters(client_sectors=["ecommerce"])
-    retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_budget=2)
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_document=2)
 
     response = await retriever.search_by_queries(
         ["OAuth2", "Stripe checkout", "order tracking"],
@@ -495,7 +497,7 @@ async def test_search_by_queries_rrf_fuses_consensus_in_vector_and_hybrid_modes(
 async def test_semantic_retriever_rerank_override_widens_recall_rescores_and_caps_diversity() -> None:
     """
     GIVEN reranker_enabled=False and a StubReranker scoring 3 chunks from doc 1 above 2 chunks from doc 2
-    WHEN SemanticRetriever.search is awaited with rerank=True, k=3, and max_chunks_per_budget=2
+    WHEN SemanticRetriever.search is awaited with rerank=True, k=3, and max_chunks_per_document=2
     THEN wide recall runs, cross-encoder rescores, diversity cap applies after rescoring, and ties preserve recall order.
     """
     query_vec = [0.5] * EMBEDDING_DIMENSIONS
@@ -529,7 +531,7 @@ async def test_semantic_retriever_rerank_override_widens_recall_rescores_and_cap
     response = await retriever.search(
         query="HL7 FHIR integration",
         k=3,
-        max_chunks_per_budget=2,
+        max_chunks_per_document=2,
         rerank=True,
     )
 
@@ -680,7 +682,7 @@ async def test_search_by_queries_runs_single_batched_rerank_pass_capped_to_recal
         embedder=embedder,
         reranker=stub,
         recall_top_k=3,
-        max_chunks_per_budget=2,
+        max_chunks_per_document=2,
     )
 
     response = await retriever.search_by_queries(["OAuth2", "JWT auth"], k=2, rerank=True)
@@ -746,3 +748,106 @@ async def test_search_by_queries_single_query_forwards_rerank_override() -> None
     assert len(stub.calls) == 1
     assert response.reranked is True
     assert response.results[0].rerank_score == pytest.approx(3.5)
+
+
+@pytest.mark.anyio
+async def test_search_by_queries_multi_document_type_round_robin_and_provenance() -> None:
+    """
+    GIVEN two target document types and per-document-type matches with overlapping or disparate distances
+    WHEN search_by_queries runs with rerank disabled
+    THEN it embeds once, fans out scoped lookups concurrently, merges round-robin, and preserves document_type provenance.
+    """
+    query_vec = [0.2] * EMBEDDING_DIMENSIONS
+    embedder, repository = _make_retriever_doubles(query_vec=query_vec)
+
+    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> list[ChunkMatch]:
+        doc_types = kwargs["filters"].document_types
+        if doc_types == ["historical_budget"]:
+            return [
+                _make_match(1, 10, document_type="historical_budget", distance=0.40),
+                _make_match(2, 11, document_type="historical_budget", distance=0.45),
+            ]
+        return [
+            _make_match(3, 20, document_type="meeting_transcript", chunk_type="transcript_topic", distance=0.10),
+            _make_match(4, 21, document_type="technical_doc", chunk_type="doc_section", distance=0.20),
+        ]
+
+    repository.search_by_cosine_distance = AsyncMock(side_effect=_scoped_cosine)
+    retriever = SemanticRetriever(repository=repository, embedder=embedder, max_chunks_per_document=2)
+
+    response = await retriever.search_by_queries(
+        ["SAP integration scope"],
+        k=4,
+        document_types=["historical_budget", "meeting_transcript"],
+    )
+
+    embedder.embed_one.assert_awaited_once_with("SAP integration scope")
+    embedder.embed_many.assert_not_called()
+    assert repository.search_by_cosine_distance.await_count == 2
+    assert [r.chunk_id for r in response.results] == [1, 3, 2, 4]
+    assert [r.document_type for r in response.results] == [
+        "historical_budget",
+        "meeting_transcript",
+        "historical_budget",
+        "technical_doc",
+    ]
+
+
+@pytest.mark.anyio
+async def test_search_by_queries_multi_document_type_reranks_capped_pool_once() -> None:
+    """
+    GIVEN multiple document types and sub-queries with rerank=True and recall_top_k=3
+    WHEN search_by_queries runs
+    THEN per-document-type results merge round-robin, cap to recall_top_k, rescore once, and enforce max_chunks_per_document.
+    """
+    vecs = [[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS]
+    embedder, repository = _make_retriever_doubles()
+    embedder.embed_many = AsyncMock(return_value=vecs)
+
+    async def _scoped_cosine(_vec: list[float], **kwargs: Any) -> list[ChunkMatch]:
+        doc_types = kwargs["filters"].document_types
+        if doc_types == ["historical_budget"]:
+            return [
+                _make_match(10, 1, document_type="historical_budget", content="budget-low", distance=0.20),
+                _make_match(11, 1, document_type="historical_budget", content="budget-mid", distance=0.30),
+            ]
+        return [
+            _make_match(20, 2, document_type="technical_doc", chunk_type="doc_section", content="doc-best", distance=0.25),
+            _make_match(21, 3, document_type="technical_doc", chunk_type="doc_section", content="doc-dropped", distance=0.35),
+        ]
+
+    repository.search_by_cosine_distance = AsyncMock(side_effect=_scoped_cosine)
+    stub = StubReranker(
+        scores_by_substring={
+            "doc-best": 9.0,
+            "budget-mid": 4.0,
+            "budget-low": 1.0,
+            "doc-dropped": 99.0,
+        }
+    )
+    retriever = SemanticRetriever(
+        repository=repository,
+        embedder=embedder,
+        reranker=stub,
+        recall_top_k=3,
+        max_chunks_per_document=1,
+    )
+
+    response = await retriever.search_by_queries(
+        ["OAuth2", "SSO"],
+        k=3,
+        rerank=True,
+        document_types=["historical_budget", "technical_doc"],
+        rerank_query="OAuth2 SSO architecture",
+    )
+
+    assert len(stub.calls) == 1
+    assert stub.calls[0][0] == "OAuth2 SSO architecture"
+    assert len(stub.calls[0][1]) == 3
+    assert response.reranked is True
+    assert [r.chunk_id for r in response.results] == [20, 11, 10]
+    assert [r.document_type for r in response.results] == [
+        "technical_doc",
+        "historical_budget",
+        "historical_budget",
+    ]

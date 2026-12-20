@@ -29,6 +29,7 @@ def _make_chunk(chunk_id: int) -> SearchResult:
         chunk_id=chunk_id,
         document_id=1,
         chunk_type="budget_component",
+        document_type="historical_budget",
         content="Auth module 40h",
         distance=0.2,
     )

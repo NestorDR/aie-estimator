@@ -22,6 +22,7 @@ from aie_estimator.api.rag.rate_limiting import RateLimiter
 from aie_estimator.dependencies.rag_dependencies import (
     get_chunker_registry,
     get_idempotency_store,
+    get_query_router,
     get_query_transformer,
     get_rag_estimator,
     get_rag_ingestor,
@@ -40,6 +41,7 @@ from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.query_transform import QueryTransformer
 from aie_estimator.generation.rag.reranker import CrossEncoderReranker
 from aie_estimator.generation.rag.retriever import SemanticRetriever
+from aie_estimator.generation.rag.router import QueryRouter
 from aie_estimator.settings import Environment, Settings
 
 
@@ -90,6 +92,9 @@ def test_get_chunker_registry_gates_credentialed_strategies(with_credentials: bo
         openai_api_key="sk-test-key" if with_credentials else None,
         anthropic_api_key=None,
         gemini_api_key=None,
+        mistral_api_key=None,
+        scaleway_api_key=None,
+        nebius_api_key=None,
     )
 
     registry = get_chunker_registry(
@@ -140,7 +145,7 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
         hnsw_iterative_scan="relaxed_order",
         hnsw_ef_search=80,
         retrieval_distance_threshold=0.45,
-        retrieval_max_chunks_per_budget=3,
+        retrieval_max_chunks_per_document=3,
         retrieval_recall_top_k=75,
         retrieval_rrf_k=30,
         reranker_enabled=True,
@@ -157,7 +162,7 @@ def test_get_semantic_retriever_constructs_retriever() -> None:
     assert retriever.iterative_scan == "relaxed_order"
     assert retriever.ef_search == 80
     assert retriever.distance_threshold == 0.45
-    assert retriever.max_chunks_per_budget == 3
+    assert retriever.max_chunks_per_document == 3
     assert retriever.recall_top_k == 75
     assert retriever.rrf_k == 30
     assert retriever.reranker_enabled is True
@@ -345,3 +350,43 @@ def test_get_query_transformer_di_gating() -> None:
     assert transformer.model == "reasoner-deep"
     assert transformer.max_tokens == 2048
     assert transformer.max_subqueries == 3
+
+
+def test_get_query_router_di_gating() -> None:
+    """
+    GIVEN Settings with no chat LLM keys, blank key, or a valid provider key
+    WHEN get_query_router is invoked
+    THEN it returns None when credentials are unset/blank and a configured QueryRouter when a key is present.
+    """
+    no_keys_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=None,
+        anthropic_api_key=None,
+        gemini_api_key=None,
+        mistral_api_key=None,
+        scaleway_api_key=None,
+        nebius_api_key=None,
+    )
+    assert get_query_router(settings=no_keys_settings) is None
+
+    blank_key_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=SecretStr("   "),
+        anthropic_api_key=None,
+        gemini_api_key=None,
+        mistral_api_key=None,
+        scaleway_api_key=None,
+        nebius_api_key=None,
+    )
+    assert get_query_router(settings=blank_key_settings) is None
+
+    configured_settings = Settings(
+        app_env=Environment.TEST,
+        openai_api_key=SecretStr("sk-test-key"),
+        router_model="claude-haiku-5-5",
+        router_max_tokens=1024,
+    )
+    router = get_query_router(settings=configured_settings)
+    assert isinstance(router, QueryRouter)
+    assert router.model == "claude-haiku-5-5"
+    assert router.max_tokens == 1024

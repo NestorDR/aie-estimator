@@ -114,6 +114,18 @@ def test_embedding_ingest_and_conflict_responses_round_trip() -> None:
                 "component_id": "AUTH-001",
                 "name": "Auth",
                 "description": "JWT auth",
+                "module": "   ",
+                "estimated_hours": 40,
+                "complexity": "low",
+            },
+            r"at least 1 character",
+        ),
+        (
+            BudgetComponent,
+            {
+                "component_id": "AUTH-001",
+                "name": "Auth",
+                "description": "JWT auth",
                 "estimated_hours": 40,
                 "complexity": "extreme",
             },
@@ -199,3 +211,20 @@ def test_schema_validation_rejects_invalid_payloads(
     """
     with pytest.raises(ValidationError, match=error_pattern):
         model_cls.model_validate(payload)
+
+
+@pytest.mark.parametrize("sector", ["education", "government", "logistics", "media"])
+def test_extended_sectors_and_optional_module_validate_cleanly(sector: str) -> None:
+    """
+    GIVEN one of the four extended sectors and a BudgetComponent with optional module
+    WHEN HistoricalBudget validates the payload
+    THEN validation succeeds and module whitespace is stripped.
+
+    :param sector: Extended client sector literal under test.
+    """
+    payload = _valid_budget_payload()
+    payload["client_metadata"]["sector"] = sector
+    payload["components"] = [{**_VALID_COMPONENT, "module": "  Authentication & Access  "}]
+    budget = HistoricalBudget.model_validate(payload)
+    assert budget.client_metadata.sector == sector
+    assert budget.components[0].module == "Authentication & Access"

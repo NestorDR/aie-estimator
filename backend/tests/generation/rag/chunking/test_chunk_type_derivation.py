@@ -59,27 +59,19 @@ def test_derive_chunk_type_maps_strategies_and_explicit_types(
 def test_build_chunk_metadata_enriches_without_mutating_input() -> None:
     """
     GIVEN a Chunk with existing filterable metadata
-    WHEN build_chunk_metadata is called with and without a strategy
-    THEN it preserves original keys, adds chunk_id/token_count/(strategy), and leaves chunk.metadata untouched.
+    WHEN build_chunk_metadata is called
+    THEN it preserves original keys, adds chunk_id/token_count without duplicating strategy, and leaves chunk.metadata untouched.
     """
     original_meta = {"budget_id": "BUD-1", "client_sector": "finance"}
     chunk = Chunk(chunk_id="BUD-1::AUTH-1", text="OAuth", metadata=original_meta, token_count=17)
 
-    with_strategy = build_chunk_metadata(chunk, "structural")
-    without_strategy = build_chunk_metadata(chunk, None)
+    enriched = build_chunk_metadata(chunk)
 
-    assert with_strategy == {
-        "budget_id": "BUD-1",
-        "client_sector": "finance",
-        "chunk_id": "BUD-1::AUTH-1",
-        "token_count": 17,
-        "strategy": "structural",
-    }
-    assert without_strategy == {
+    assert enriched == {
         "budget_id": "BUD-1",
         "client_sector": "finance",
         "chunk_id": "BUD-1::AUTH-1",
         "token_count": 17,
     }
     assert "chunk_id" not in chunk.metadata
-    assert "strategy" not in chunk.metadata
+    assert "strategy" not in enriched

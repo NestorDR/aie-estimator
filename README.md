@@ -31,7 +31,7 @@ flowchart TD
     EmbedBatch --> PgVector[("PostgreSQL 17 + pgvector (HNSW + FTS GIN)")]
     PgVector --> IngestDone(["200 OK (document_id, chunks_created)"])
 
-    SearchClient(["Client"]) -->|"POST /api/v1/search or /api/v1/retrieval/search"| Retriever["SemanticRetriever (Threshold + Filters)"]
+    SearchClient(["Client"]) -->|"POST /api/v1/search or /api/v1/retrieval/search"| Retriever["QueryRouter / QueryTransformer -> SemanticRetriever"]
     EstimateClient(["Client"]) -->|"POST /api/v1/estimate/from-transcript (API Key, Rate Limit, Idempotency)"| Reformulator["QueryReformulator (Sub-Queries + SearchFilters)"]
     Reformulator --> Retriever
 
@@ -43,14 +43,6 @@ flowchart TD
     Rerank -->|"Estimate route"| Estimator["RagEstimator (XML Context -> LLM -> Citation Validation)"]
     Estimator --> EstimateDone(["200 OK (Grounded Estimate)"])
 ```
-
-### Vector Store & Persistence Design Decisions
-
-- **Raw SQL (`psycopg_pool`) + Versioned `.sql` Migrations vs. ORM**: Keeps PostgreSQL and `pgvector` DDL, operators, and query plans explicit for shared databases and performance tuning (see [PostgreSQL Persistence](docs/postgres-persistence.md)).
-- **Normalized `documents` + `chunks` (`ON DELETE CASCADE`)**: Separates parent metadata from chunk rows to avoid duplication and update drift, enforce idempotent ingestion via unique `source_path`, and guarantee atomic cascade deletes.
-- **Typed Columns + `JSONB` `GIN` Metadata**: Stores stable relational attributes in typed columns and flexible budget/chunk attributes in `GIN`-indexed `JSONB` so schema evolution requires zero table migrations.
-- **Cosine Distance (`<=>`) with `halfvec_cosine_ops`**: Matches text-embedding directional similarity, stays safe if switching to unnormalized models, and remains strictly aligned with the HNSW operator class to prevent silent sequential-scan fallbacks.
-- **Production Indexing, Hybrid RRF & Monitoring (`0004`–`0007`)**: Combines a concurrent `halfvec(1536)` HNSW index, `GIN` metadata/full-text indexes for single-CTE hybrid RRF search with transaction-scoped `hnsw.iterative_scan` and `hnsw.ef_search`, and `pg_stat_statements` monitoring (see [RAG Semantic Search](docs/rag-search.md) and [output_examples_s08.txt](backend/output_examples_s08.txt)).
 
 ### Context-Augmented Generation (CAG) Workflow
 
@@ -200,8 +192,8 @@ Interactive documentation is available at `http://localhost:8000/docs` (Swagger 
 | `POST` | `/api/v1/sessions/{session_id}/estimate-acb` | Executes a bounded Actor-Critic-Boss conversational estimation returning `BossTrace` |
 | `POST` | `/api/v1/ingestion/runs` | Queues an offline ingestion run for an `include` catalog source (`202 Accepted`) |
 | `GET` | `/api/v1/ingestion/jobs/{job_id}` | Inspects the persisted status, document count, and `validation_report` of an ingestion job |
-| `POST` | `/api/v1/embeddings/ingest` | Transactional: chunks a historical budget (`structural`, `recursive`, `hierarchical`, `semantic`, `propositional`, `contextual_retrieval`), embeds chunks, persists `documents` + `chunks` atomically in PostgreSQL + `pgvector`, and returns `409 Conflict` on duplicate `source_path` (see [RAG Embedding](docs/rag-embedding.md)) |
-| `POST` | `/api/v1/search` | Embeds a natural-language query and returns up to `k` (`1..50`) diversified chunks in `"vector"` (cosine `<=>`) or `"hybrid"` (vector + English full-text RRF) mode with optional bounded query transformation (`transform`), cross-encoder reranking (`rerank`), cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, and HNSW iterative scan in PostgreSQL + `pgvector` (see [RAG Semantic Search](docs/rag-search.md)) |
+| `POST` | `/api/v1/embeddings/ingest` | Chunks and embeds a historical budget into PostgreSQL + `pgvector` (`409` on duplicate `source_path`; see [RAG Embedding](docs/rag-embedding.md)) |
+| `POST` | `/api/v1/search` | Filtered `"vector"` or `"hybrid"` RRF search with optional routing, query transformation, and reranking (see [RAG Semantic Search](docs/rag-search.md)) |
 | `POST` | `/api/v1/retrieval/search` | Authenticated (`RETRIEVAL_API_KEY`) and rate-limited (`120/min`) semantic/hybrid chunk retrieval isolated from LLM generation (see [RAG API Security & Isolation](docs/rag-api-security.md)) |
 | `POST` | `/api/v1/estimate/from-transcript` | Authenticated (`ESTIMATE_API_KEY`), rate-limited (`10/min`), and retry-safe idempotent 5-stage RAG endpoint turning a client transcript into a citation-verified hours-based `Estimate` (see [RAG API Security & Isolation](docs/rag-api-security.md)) |
 
@@ -241,7 +233,7 @@ Architecture and feature guides in [`docs/`](docs/):
 - [RAG Embedding & Tokenization](docs/rag-embedding.md): Model-aware `tiktoken` counting, async batched OpenAI embedder, centralized embedding pricing, stdlib cosine similarity CLI, and [three-pair sanity check](backend/src/aie_estimator/generation/rag/SANITY_CHECK.md).
 - [RAG Grounded Generation](docs/rag-grounded-generation.md): Strict `Estimate` / `AssembleResult` schemas, XML `<source>` assembly with BPE (Byte Pair Encoding) budgeting and U-pattern ordering, `SemanticRetriever.search_by_queries`, citation/coherence validation, and `RagEstimator` orchestration.
 - [RAG Query Reformulation](docs/rag-query-reformulation.md): Strict `EstimationQuery` / `ReformulationResult` contracts, versioned `query_reformulation/v1` templates, `QueryReformulator` with per-capability sub-query decomposition, conservative `SearchFilters` projection, and logged degraded rewrite fallback.
-- [RAG Semantic Search](docs/rag-search.md): `QueryTransformer`, `fusion.py` (`reciprocal_rank_fusion`, `round_robin_merge`), `SemanticRetriever`, `POST /api/v1/search` (`"vector"` and `"hybrid"` RRF modes, optional query transformation and cross-encoder reranking), cosine-distance thresholding (`low_confidence`), per-budget soft-cap diversity, parent provenance, `SearchFilters`, HNSW `iterative_scan`, and verification CLIs.
+- [RAG Semantic Search](docs/rag-search.md): Cascading document-type routing (`QueryRouter`), query transformation (`QueryTransformer`), multi-query fusion, `"vector"` / `"hybrid"` RRF retrieval, cross-encoder reranking, `SearchFilters`, and HNSW `iterative_scan`.
 - [Reasoning Profiles](docs/reasoning-profiles.md): Reasoning effort normalization, two-level failover, and credential pruning.
 - [Semantic Response Caching](docs/semantic-response-caching.md): Tier 1 exact SHA-256 cache, Tier 2 RediSearch vector cache, and shadow mode.
 - [Streamlit UI](docs/streamlit-conversational-ui.md): Session-only conversational chat UI, tier adaptation, ACB review toggle, multi-file upload, 404 recovery, and telemetry inspection.

@@ -40,7 +40,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         ({"query_transform_max_subqueries": 5}, ValidationError, r"less than or equal to 4"),
         ({"retrieval_distance_threshold": -0.01}, ValidationError, r"greater than or equal to 0"),
         ({"retrieval_distance_threshold": 2.01}, ValidationError, r"less than or equal to 2"),
-        ({"retrieval_max_chunks_per_budget": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"retrieval_max_chunks_per_document": 0}, ValidationError, r"greater than or equal to 1"),
+        ({"router_max_tokens": 0}, ValidationError, r"greater than or equal to 1"),
         ({"retrieval_recall_top_k": 0}, ValidationError, r"greater than or equal to 1"),
         ({"retrieval_recall_top_k": 201}, ValidationError, r"less than or equal to 200"),
         ({"retrieval_rrf_k": 0}, ValidationError, r"greater than or equal to 1"),
@@ -72,7 +73,8 @@ from aie_estimator.settings import Environment, Settings, get_settings
         "query_transform_max_subqueries_above_max",
         "retrieval_distance_threshold_below_min",
         "retrieval_distance_threshold_above_max",
-        "retrieval_max_chunks_per_budget_non_positive",
+        "retrieval_max_chunks_per_document_non_positive",
+        "router_max_tokens_non_positive",
         "retrieval_recall_top_k_below_min",
         "retrieval_recall_top_k_above_max",
         "retrieval_rrf_k_below_min",
@@ -664,48 +666,66 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     """
     for var in (
         "RETRIEVAL_DISTANCE_THRESHOLD",
-        "RETRIEVAL_MAX_CHUNKS_PER_BUDGET",
+        "RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT",
         "RETRIEVAL_RECALL_TOP_K",
         "RETRIEVAL_RRF_K",
         "RERANKER_ENABLED",
         "RERANKER_MODEL",
+        "ROUTING_ENABLED",
+        "ROUTER_MODEL",
+        "ROUTER_MAX_TOKENS",
     ):
         monkeypatch.delenv(var, raising=False)
 
     default_settings = Settings(app_env=Environment.TEST)
     assert default_settings.retrieval_distance_threshold == pytest.approx(0.6)
-    assert default_settings.retrieval_max_chunks_per_budget == 2
+    assert default_settings.retrieval_max_chunks_per_document == 2
     assert default_settings.retrieval_recall_top_k == 50
     assert default_settings.retrieval_rrf_k == 60
     assert default_settings.reranker_enabled is False
     assert default_settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    assert default_settings.routing_enabled is False
+    assert default_settings.router_model == "reasoner-fast"
+    assert default_settings.router_max_tokens == 6000
 
     monkeypatch.setenv("RETRIEVAL_DISTANCE_THRESHOLD", "0.45")
-    monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_BUDGET", "3")
+    monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT", "3")
     monkeypatch.setenv("RETRIEVAL_RECALL_TOP_K", "75")
     monkeypatch.setenv("RETRIEVAL_RRF_K", "30")
     monkeypatch.setenv("RERANKER_ENABLED", "true")
     monkeypatch.setenv("RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
+    monkeypatch.setenv("ROUTING_ENABLED", "true")
+    monkeypatch.setenv("ROUTER_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("ROUTER_MAX_TOKENS", "1024")
     env_settings = Settings(app_env=Environment.TEST)
     assert env_settings.retrieval_distance_threshold == pytest.approx(0.45)
-    assert env_settings.retrieval_max_chunks_per_budget == 3
+    assert env_settings.retrieval_max_chunks_per_document == 3
     assert env_settings.retrieval_recall_top_k == 75
     assert env_settings.retrieval_rrf_k == 30
     assert env_settings.reranker_enabled is True
     assert env_settings.reranker_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+    assert env_settings.routing_enabled is True
+    assert env_settings.router_model == "claude-haiku-5-5"
+    assert env_settings.router_max_tokens == 1024
 
     kwarg_settings = Settings(
         app_env=Environment.TEST,
         retrieval_distance_threshold=0.75,
-        retrieval_max_chunks_per_budget=4,
+        retrieval_max_chunks_per_document=4,
         retrieval_recall_top_k=100,
         retrieval_rrf_k=80,
         reranker_enabled=True,
         reranker_model="custom/reranker",
+        routing_enabled=True,
+        router_model="custom/router",
+        router_max_tokens=2048,
     )
     assert kwarg_settings.retrieval_distance_threshold == pytest.approx(0.75)
-    assert kwarg_settings.retrieval_max_chunks_per_budget == 4
+    assert kwarg_settings.retrieval_max_chunks_per_document == 4
     assert kwarg_settings.retrieval_recall_top_k == 100
     assert kwarg_settings.retrieval_rrf_k == 80
     assert kwarg_settings.reranker_enabled is True
     assert kwarg_settings.reranker_model == "custom/reranker"
+    assert kwarg_settings.routing_enabled is True
+    assert kwarg_settings.router_model == "custom/router"
+    assert kwarg_settings.router_max_tokens == 2048

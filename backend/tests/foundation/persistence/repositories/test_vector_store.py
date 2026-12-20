@@ -4,7 +4,7 @@
 
 # --- Python Standard Library ---
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -32,11 +32,11 @@ class _RecordingAsyncPool:
     def __init__(
         self,
         *,
-        fetchone_results: Sequence[Any] = (),
+        fetchone_results: list[Any] | None = None,
         fetchall_result: list[Any] | None = None,
         executemany_error: Exception | None = None,
     ) -> None:
-        self._fetchone_queue: deque[Any] = deque(fetchone_results)
+        self._fetchone_queue: deque[Any] = deque([] if fetchone_results is None else fetchone_results)
         self._fetchall_result: list[Any] = [] if fetchall_result is None else fetchall_result
         self._executemany_error = executemany_error
         self.connection_count = 0
@@ -66,7 +66,7 @@ class _RecordingAsyncPool:
     async def execute(self, sql: Any, params: Any = None) -> None:
         self.executed.append((sql, params))
 
-    async def executemany(self, sql: Any, params_seq: Sequence[Any]) -> None:
+    async def executemany(self, sql: Any, params_seq: list[Any]) -> None:
         self.executemany_calls.append((sql, list(params_seq)))
         if self._executemany_error is not None:
             raise self._executemany_error
@@ -244,6 +244,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
             id=1,
             document_id=7,
             source_path="budgets/bud-1.json",
+                document_type="historical_budget",
             document_metadata={"budget_id": "BUD-1", "country": "ES"},
             chunk_type="budget_component",
             content="OAuth gateway",
@@ -270,7 +271,7 @@ async def test_search_by_cosine_distance_binds_halfvec_and_returns_matches() -> 
 
     sql_query, params = pool.executed[1]
     sql_text = sql_query.as_string(None)
-    assert "d.source_path, d.metadata AS document_metadata" in sql_text
+    assert "d.source_path, d.document_type, d.metadata AS document_metadata" in sql_text
     assert 'INNER JOIN "public"."documents" d ON d.id = c.document_id' in sql_text
     assert "(c.embedding::halfvec(1536)) <=> %(query_halfvec)s" in sql_text
     assert "ORDER BY (c.embedding::halfvec(1536)) <=> %(query_halfvec)s ASC LIMIT %(k)s" in sql_text
@@ -296,7 +297,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     THEN set_config runs in a transaction, jsonb_typeof guards year once, params bind in order, and logs omit values.
     """
     filters = SearchFilters(
-        document_type="historical_budget",
+        document_types=["historical_budget"],
         chunk_types=["budget_component", "budget_segment"],
         client_sectors=["finance", "healthcare"],
         complexity="high",
@@ -328,7 +329,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
     assert "c.chunk_type = ANY(%(chunk_types)s)" in sql_text
-    assert "d.document_type = %(document_type)s" in sql_text
+    assert "d.document_type = ANY(%(document_types)s)" in sql_text
     assert "(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)" in sql_text
     assert "d.metadata @> %(doc_contains)s" in sql_text
     assert "c.metadata @> %(chunk_contains)s" in sql_text
@@ -340,7 +341,7 @@ async def test_search_by_cosine_distance_applies_all_filter_predicates_and_pii_s
     assert isinstance(params, dict)
     assert isinstance(params["query_halfvec"], HalfVector)
     assert params["chunk_types"] == ["budget_component", "budget_segment"]
-    assert params["document_type"] == "historical_budget"
+    assert params["document_types"] == ["historical_budget"]
     assert params["client_sectors"] == ["finance", "healthcare"]
     assert isinstance(params["doc_contains"], Jsonb)
     assert params["doc_contains"].obj == {
@@ -421,15 +422,6 @@ async def test_search_by_cosine_distance_iterative_scan_and_ef_search_modes(
             ),
             r"source_path cannot be empty",
         ),
-        (
-            lambda repo: repo.persist_document_with_chunks(
-                source_path="a.json",
-                document_type="  ",
-                doc_metadata={},
-                chunks=[],
-            ),
-            r"document_type cannot be empty",
-        ),
         (lambda repo: repo.search_by_cosine_distance([0.1] * 1536, k=0), r"k must be >= 1"),
         (lambda repo: repo.search_by_cosine_distance([], k=5), r"1536 dimensions"),
         (lambda repo: repo.search_by_cosine_distance([0.1] * 3, k=5), r"1536 dimensions"),
@@ -441,7 +433,6 @@ async def test_search_by_cosine_distance_iterative_scan_and_ef_search_modes(
     ids=[
         "find_blank_path",
         "persist_blank_path",
-        "persist_blank_type",
         "search_bad_k",
         "search_empty_vec",
         "search_bad_dims",
@@ -491,11 +482,12 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
         ChunkMatch(
             id=21,
             document_id=9,
-            source_path="budgets/bud-9.json",
-            document_metadata={"budget_id": "BUD-9"},
-            chunk_type="budget_component",
+            source_path="transcripts/t-9.json",
+            document_type="meeting_transcript",
+            document_metadata={"transcript_id": "TR-9"},
+            chunk_type="transcript_topic",
             content="HL7 FHIR R4 patient mapping",
-            metadata={"budget_id": "BUD-9"},
+            metadata={"transcript_id": "TR-9"},
             distance=None,
             score=1.0 / 61.0,
         )
@@ -524,6 +516,7 @@ async def test_search_hybrid_binds_cte_rrf_params_and_logs_without_raw_query(
     assert sql_text.count("c.embedding IS NOT NULL") == 1
     assert sql_text.count("(c.embedding::halfvec(1536)) <=> %(query_halfvec)s <= %(distance_threshold)s") == 1
     assert "COALESCE(v.source_path, f.source_path) AS source_path" in sql_text
+    assert "COALESCE(v.document_type, f.document_type) AS document_type" in sql_text
     assert "COALESCE(v.document_metadata, f.document_metadata) AS document_metadata" in sql_text
     assert "FULL OUTER JOIN fts_candidates_cte f ON v.id = f.id" in sql_text
     assert "ORDER BY score DESC, v.distance ASC NULLS LAST, id ASC" in sql_text
@@ -556,7 +549,7 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     THEN set_config runs in the transaction, both CTE legs bind identical filter predicates, and logs omit filter values.
     """
     filters = SearchFilters(
-        document_type="historical_budget",
+        document_types=["historical_budget"],
         chunk_types=["budget_component"],
         client_sectors=["healthcare"],
         main_technology="FHIR",
@@ -583,7 +576,7 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     search_sql, params = pool.executed[1]
     sql_text = search_sql.as_string(None)
     assert sql_text.count("c.chunk_type = ANY(%(chunk_types)s)") == 2
-    assert sql_text.count("d.document_type = %(document_type)s") == 2
+    assert sql_text.count("d.document_type = ANY(%(document_types)s)") == 2
     assert sql_text.count("(d.metadata ->> 'client_sector') = ANY(%(client_sectors)s)") == 2
     assert sql_text.count("d.metadata @> %(doc_contains)s") == 2
     assert sql_text.count("jsonb_typeof(d.metadata -> 'year') = 'number'") == 2
@@ -594,7 +587,7 @@ async def test_search_hybrid_applies_identical_filters_to_both_legs_and_iterativ
     assert params["query_text"] == "HL7 FHIR R4"
     assert isinstance(params["query_halfvec"], HalfVector)
     assert params["chunk_types"] == ["budget_component"]
-    assert params["document_type"] == "historical_budget"
+    assert params["document_types"] == ["historical_budget"]
     assert params["client_sectors"] == ["healthcare"]
     assert isinstance(params["doc_contains"], Jsonb)
     assert params["doc_contains"].obj == {"main_technology": "FHIR"}

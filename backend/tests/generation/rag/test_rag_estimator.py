@@ -79,6 +79,7 @@ def _make_chunk(chunk_id: int, *, content: str = "OAuth2 gateway baseline effort
         chunk_id=chunk_id,
         document_id=1,
         chunk_type="budget_component",
+        document_type="historical_budget",
         content=content,
         distance=0.19,
         source_path="budgets/bud-1.json",
@@ -190,7 +191,9 @@ async def test_estimate_from_transcript_happy_path_runs_all_five_stages() -> Non
         k=7,
         mode="hybrid",
         filters=SearchFilters(client_sectors=["ecommerce"]),
+        document_types=["historical_budget"],
     )
+    assert reformulator.reformulate.return_value.filters == SearchFilters(client_sectors=["ecommerce"])
     mock_call_llm.assert_awaited_once()
     call_kwargs = mock_call_llm.call_args.kwargs
     assert call_kwargs["response_model"] is Estimate
@@ -527,3 +530,27 @@ async def test_estimate_from_transcript_caches_short_circuited_insufficient_esti
     reformulator.reformulate.assert_awaited_once()
     retriever.search_by_queries.assert_awaited_once()
     mock_call_llm.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_estimate_from_transcript_pins_historical_budget_when_reformulation_has_no_filters() -> None:
+    """
+    GIVEN a ReformulationResult with filters=None
+    WHEN RagEstimator.estimate_from_transcript is awaited
+    THEN retrieval still receives SearchFilters(document_types=['historical_budget']).
+    """
+    no_filter_reformulation = _make_reformulation_result().model_copy(update={"filters": None})
+    reformulator, retriever = _make_collaborators(reformulation=no_filter_reformulation)
+    estimator = RagEstimator(reformulator, retriever)
+    expected = _valid_estimate()
+
+    with patch(_CALL_LLM_TARGET, new_callable=AsyncMock, return_value=_make_llm_response(expected)):
+        await estimator.estimate_from_transcript("Need OAuth2 and checkout.")
+
+    retriever.search_by_queries.assert_awaited_once_with(
+        ["OAuth2 authentication", "loyalty points engine"],
+        k=5,
+        mode="vector",
+        filters=None,
+        document_types=["historical_budget"],
+    )

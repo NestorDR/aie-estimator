@@ -47,6 +47,7 @@ def _make_chunk(
         chunk_id=chunk_id,
         document_id=document_id,
         chunk_type=chunk_type,
+        document_type="historical_budget",
         content=content,
         distance=distance,
         source_path=source_path,

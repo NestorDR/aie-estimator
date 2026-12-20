@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 # --- App modules ---
-from aie_estimator.schemas.search import SearchMode, SearchResponse, SearchResult
+from aie_estimator.schemas.search import SearchFilters, SearchMode, SearchResponse, SearchResult
 from scripts import eval_reranking_s10
 
 
@@ -41,6 +41,7 @@ def _make_result(
         chunk_id=chunk_id,
         document_id=chunk_id,
         chunk_type="budget_component",
+        document_type="historical_budget",
         content=f"Chunk {chunk_id}",
         distance=0.25,
         metadata={"budget_id": budget_id} if budget_id is not None else {},
@@ -66,8 +67,9 @@ class _FakeRetriever:
         query: str,
         k: int,
         mode: SearchMode = "vector",
+        filters: SearchFilters | None = None,
         distance_threshold: float | None = None,
-        max_chunks_per_budget: int | None = None,
+        max_chunks_per_document: int | None = None,
         rerank: bool | None = None,
     ) -> SearchResponse:
         """
@@ -76,8 +78,9 @@ class _FakeRetriever:
         :param query: Search query string.
         :param k: Requested top-k ceiling.
         :param mode: Retrieval strategy.
+        :param filters: Optional metadata filters pinning document family.
         :param distance_threshold: Optional cosine-distance cutoff.
-        :param max_chunks_per_budget: Optional per-budget cap.
+        :param max_chunks_per_document: Optional per-document cap.
         :param rerank: Whether reranking is active.
 
         :return: Deterministic ``SearchResponse`` with predictable stage timings.
@@ -88,8 +91,9 @@ class _FakeRetriever:
                 "query": query,
                 "k": k,
                 "mode": mode,
+                "filters": filters,
                 "distance_threshold": distance_threshold,
-                "max_chunks_per_budget": max_chunks_per_budget,
+                "max_chunks_per_document": max_chunks_per_document,
                 "rerank": is_rerank,
             }
         )
@@ -288,12 +292,13 @@ def test_run_benchmark_executes_all_four_configs_with_warmup_and_stage_metrics()
             cold_reranker_load_ms=1234.5,
             reranker_model="cross-encoder/test",
             effective_distance_threshold=0.6,
-            effective_max_chunks_per_budget=2,
+            effective_max_chunks_per_document=2,
         )
     )
 
     # 4 configs * 2 queries * (1 warmup + 2 measured runs) = 24 calls.
     assert len(retriever.calls) == 24
+    assert all(call["filters"] == SearchFilters(document_types=["historical_budget"]) for call in retriever.calls)
     configs = {entry["config"]: entry for entry in report["configs"]}
     assert list(configs) == ["A", "B", "C", "D"]
 
@@ -344,7 +349,7 @@ def test_main_writes_markdown_and_json_outputs(
             cold_reranker_load_ms=10.0,
             reranker_model="stub/model",
             effective_distance_threshold=0.6,
-            effective_max_chunks_per_budget=2,
+            effective_max_chunks_per_document=2,
         )
 
     with patch.object(eval_reranking_s10, "_execute_live_benchmark", side_effect=_stub_runner):
@@ -377,7 +382,7 @@ def test_main_writes_markdown_and_json_outputs(
         (["--k", "0"], "--k must be >= 1"),
         (["--runs", "0"], "--runs must be >= 1"),
         (["--distance-threshold", "2.5"], "--distance-threshold must be between 0.0 and 2.0"),
-        (["--max-chunks-per-budget", "0"], "--max-chunks-per-budget must be >= 1"),
+        (["--max-chunks-per-document", "0"], "--max-chunks-per-document must be >= 1"),
         (["--golden-set", "nonexistent_file_xyz.json"], "No such file"),
     ],
     ids=["invalid-k", "invalid-runs", "invalid-threshold", "invalid-cap", "missing-golden-set"],

@@ -212,3 +212,45 @@ def test_chunking_result_is_frozen_and_request_validates_strategy() -> None:
 
     with pytest.raises(ValidationError, match=r"Input should be"):
         EmbeddingIngestRequest(source_path="data/budgets/b1.json", content=budget, strategy="unknown")  # type: ignore[arg-type]
+
+
+def test_structural_chunker_renders_optional_module_only_when_present() -> None:
+    """
+    GIVEN a HistoricalBudget component with module populated vs module=None
+    WHEN chunked with JSONStructuralChunker
+    THEN populated module renders 'Module: ...' and persists 'module' metadata while module=None omits both.
+    """
+    budget = HistoricalBudget(
+        budget_id="BUD-MOD-1",
+        client_metadata=ClientMetadata(name="EduOrg", sector="education", country="ES"),
+        project_summary="University LMS portal",
+        main_technology="django",
+        year=2024,
+        total_estimated_hours=100,
+        components=[
+            BudgetComponent(
+                component_id="C-1",
+                name="SSO Login",
+                description="OAuth2 SSO flow.",
+                module="Authentication & Access",
+                tech_stack=["python", "django"],
+                estimated_hours=60,
+                complexity="medium",
+            ),
+            BudgetComponent(
+                component_id="C-2",
+                name="Grade Export",
+                description="CSV export.",
+                module=None,
+                tech_stack=["python"],
+                estimated_hours=40,
+                complexity="low",
+            ),
+        ],
+    )
+    chunks = asyncio.run(JSONStructuralChunker().chunk([budget])).chunks
+
+    assert "Module: Authentication & Access\n" in chunks[0].text
+    assert chunks[0].metadata["module"] == "Authentication & Access"
+    assert "Module:" not in chunks[1].text
+    assert "module" not in chunks[1].metadata

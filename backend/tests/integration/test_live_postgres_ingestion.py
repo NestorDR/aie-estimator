@@ -55,6 +55,9 @@ class _StubEmbedder:
     async def embed_one(self, _text: str) -> list[float]:
         return self._vector
 
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [self._vector for _ in texts]
+
 
 @pytest.fixture(scope="module")
 def live_db_config() -> tuple[Settings, dict[str, str | int]]:
@@ -311,7 +314,7 @@ async def test_live_postgres_vector_store_repository(
         document_id = await repo.persist_document_with_chunks(
             source_path=source_path,
             document_type="historical_budget",
-            doc_metadata={"budget_id": "BUD-LIVE-1"},
+            doc_metadata={"budget_id": "BUD-LIVE-1", "main_technology": "live-test-repo"},
             chunks=[
                 ChunkInsert(
                     chunk_type="budget_segment",
@@ -355,7 +358,11 @@ async def test_live_postgres_vector_store_repository(
             )
         assert await repo.find_document_id(rollback_path) is None
 
-        matches = await repo.search_by_cosine_distance(near_vec, k=5)
+        matches = await repo.search_by_cosine_distance(
+            near_vec,
+            k=5,
+            filters=SearchFilters(main_technology="live-test-repo"),
+        )
         doc_matches = [m for m in matches if m.document_id == document_id]
         assert [m.chunk_type for m in doc_matches] == ["budget_component", "budget_segment"]
         assert doc_matches[0].distance is not None and doc_matches[1].distance is not None
@@ -440,7 +447,7 @@ async def test_live_postgres_search_endpoint(
             document_id = await repo.persist_document_with_chunks(
                 source_path=source_path,
                 document_type="historical_budget",
-                doc_metadata={"budget_id": "BUD-LIVE-SEARCH"},
+                doc_metadata={"budget_id": "BUD-LIVE-SEARCH", "main_technology": "live-test-search"},
                 chunks=[
                     ChunkInsert(
                         chunk_type="budget_segment",
@@ -459,7 +466,12 @@ async def test_live_postgres_search_endpoint(
 
             search_resp = client.post(
                 "/api/v1/search",
-                json={"query": "OAuth2 API", "k": 5, "distance_threshold": 2.0},
+                json={
+                    "query": "OAuth2 API",
+                    "k": 5,
+                    "distance_threshold": 2.0,
+                    "filters": {"main_technology": "live-test-search"},
+                },
             )
             assert search_resp.status_code == 200
             results = search_resp.json()["results"]
@@ -584,7 +596,7 @@ async def test_live_postgres_filtered_search_and_hnsw_iterative_scan(
 
         # Verify selective filter + iterative_scan='strict_order' returns full k=2 matches without truncation.
         filter_payload: dict[str, Any] = {
-            "document_type": "historical_budget",
+            "document_types": ["historical_budget"],
             "chunk_types": ["budget_component"],
             "client_sectors": ["finance"],
             "main_technology": "Python",
@@ -1011,7 +1023,7 @@ async def test_live_postgres_retrieval_discipline(
                 json={
                     "query": "enterprise platform",
                     "k": 4,
-                    "max_chunks_per_budget": 2,
+                    "max_chunks_per_document": 2,
                     "filters": {
                         "client_sectors": ["finance", "healthcare"],
                         "chunk_types": ["budget_component"],
@@ -1036,7 +1048,7 @@ async def test_live_postgres_retrieval_discipline(
                 json={
                     "query": "finance portal",
                     "k": 4,
-                    "max_chunks_per_budget": 2,
+                    "max_chunks_per_document": 2,
                     "filters": {"client_sectors": ["finance"], "country": "ES-DISC"},
                 },
             )
@@ -1044,3 +1056,127 @@ async def test_live_postgres_retrieval_discipline(
             bf_body = backfill_resp.json()
             assert len(bf_body["results"]) == 4
             assert all(item["document_id"] == doc_a_id for item in bf_body["results"])
+
+
+@pytest.mark.anyio
+async def test_live_postgres_multi_family_isolation(
+    live_db_config: tuple[Settings, dict[str, str | int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    GIVEN a migrated live PostgreSQL database with 0008 ix_documents_document_type and seeded multi-family rows
+    WHEN repository search and POST /api/v1/search execute with single and multiple document_types
+    THEN ChunkMatch.document_type projects accurately, document_types isolate families cleanly, and multi-type search merges round-robin.
+
+    :param live_db_config: Migrated live PostgreSQL settings and connection kwargs.
+    :param monkeypatch: Pytest monkeypatch fixture.
+    """
+    dev_settings, _ = live_db_config
+    query_vec = [1.0, *([0.0] * (EMBEDDING_DIMENSIONS - 1))]
+
+    async with _live_search_env(
+        dev_settings,
+        monkeypatch,
+        query_vec=query_vec,
+        source_prefix="__live_test_multi__/",
+    ) as (pool, repo, app, backend_options):
+        async with pool.connection() as conn:
+            idx_row = await (
+                await conn.execute(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND tablename = 'documents' AND indexname = 'ix_documents_document_type';"
+                )
+            ).fetchone()
+            assert idx_row == ("ix_documents_document_type",)
+
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_multi__/budget.json",
+            document_type="historical_budget",
+            doc_metadata={"budget_id": "MULTI-B1", "client_sector": "finance", "country": "ES-MULTI", "year": 2024},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="budget_component",
+                    content="MULTIFAMILY99 budget ledger effort",
+                    embedding=[0.99, 0.14, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"chunk_id": "MULTI-B1::C1"},
+                )
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_multi__/transcript.json",
+            document_type="meeting_transcript",
+            doc_metadata={"transcript_id": "MULTI-T1", "meeting_date": "2024-05-01", "country": "ES-MULTI"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="transcript_topic",
+                    content="MULTIFAMILY99 kickoff meeting transcript",
+                    embedding=[0.995, 0.10, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"transcript_id": "MULTI-T1", "meeting_date": "2024-05-01"},
+                )
+            ],
+        )
+        await repo.persist_document_with_chunks(
+            source_path="__live_test_multi__/techdoc.json",
+            document_type="technical_doc",
+            doc_metadata={"doc_id": "MULTI-D1", "component": "auth", "version": "v1.0", "country": "ES-MULTI"},
+            chunks=[
+                ChunkInsert(
+                    chunk_type="doc_section",
+                    content="MULTIFAMILY99 architecture runbook",
+                    embedding=[0.992, 0.12, *([0.0] * (EMBEDDING_DIMENSIONS - 2))],
+                    metadata={"doc_id": "MULTI-D1", "component": "auth", "version": "v1.0"},
+                )
+            ],
+        )
+
+        # Repository projection checks across both vector and hybrid paths.
+        vec_matches = await repo.search_by_cosine_distance(
+            query_vec,
+            k=5,
+            filters=SearchFilters(country="ES-MULTI"),
+        )
+        assert {m.document_type for m in vec_matches} == {"historical_budget", "meeting_transcript", "technical_doc"}
+
+        hyb_matches = await repo.search_hybrid(
+            "MULTIFAMILY99",
+            query_vec,
+            k=5,
+            filters=SearchFilters(country="ES-MULTI"),
+        )
+        assert {m.document_type for m in hyb_matches} == {"historical_budget", "meeting_transcript", "technical_doc"}
+
+        with TestClient(app, backend_options=backend_options) as client:
+            budgets_only = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "MULTIFAMILY99",
+                    "k": 5,
+                    "filters": {"document_types": ["historical_budget"], "country": "ES-MULTI"},
+                },
+            )
+            assert budgets_only.status_code == 200
+            b_body = budgets_only.json()
+            assert b_body["routing_level"] == "explicit"
+            assert b_body["document_types_searched"] == ["historical_budget"]
+            assert len(b_body["results"]) == 1
+            assert b_body["results"][0]["document_type"] == "historical_budget"
+
+            multi_resp = client.post(
+                "/api/v1/search",
+                json={
+                    "query": "MULTIFAMILY99",
+                    "k": 5,
+                    "filters": {
+                        "document_types": ["meeting_transcript", "technical_doc"],
+                        "country": "ES-MULTI",
+                    },
+                },
+            )
+            assert multi_resp.status_code == 200
+            m_body = multi_resp.json()
+            assert m_body["routing_level"] == "explicit"
+            assert m_body["document_types_searched"] == ["meeting_transcript", "technical_doc"]
+            assert [item["document_type"] for item in m_body["results"]] == [
+                "meeting_transcript",
+                "technical_doc",
+            ]

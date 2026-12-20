@@ -91,6 +91,7 @@ def _make_real_estimator(store: IdempotencyStore) -> tuple[RagEstimator, MagicMo
                     chunk_id=12,
                     document_id=1,
                     chunk_type="budget_component",
+        document_type="historical_budget",
                     content="OAuth2 login effort: 60 hours.",
                     distance=0.15,
                 )
@@ -354,7 +355,7 @@ def test_estimate_rate_limit_isolates_retrieval_scope() -> None:
     mock_retriever.iterative_scan = "strict_order"
     mock_retriever.ef_search = 40
     mock_retriever.reranker_enabled = False
-    mock_retriever.search = AsyncMock(
+    mock_retriever.search_by_queries = AsyncMock(
         return_value=SearchResponse(
             query="OAuth2",
             k=5,

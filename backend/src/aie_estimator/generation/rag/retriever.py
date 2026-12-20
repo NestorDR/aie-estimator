@@ -24,6 +24,7 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
 from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
 from aie_estimator.generation.rag.fusion import reciprocal_rank_fusion, round_robin_merge
 from aie_estimator.generation.rag.reranker import Reranker
+from aie_estimator.schemas.embeddings import DocumentType
 from aie_estimator.schemas.search import (
     FusionStrategy,
     SearchFilters,
@@ -34,7 +35,7 @@ from aie_estimator.schemas.search import (
 from aie_estimator.settings import (
     DEFAULT_HNSW_EF_SEARCH,
     DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD,
-    DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET,
+    DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT,
     DEFAULT_RETRIEVAL_RECALL_TOP_K,
     DEFAULT_RETRIEVAL_RRF_K,
     IterativeScanMode,
@@ -62,19 +63,19 @@ def _select_diverse_matches(
     matches: list[ChunkMatch],
     *,
     k: int,
-    max_chunks_per_budget: int,
+    max_chunks_per_document: int,
 ) -> list[ChunkMatch]:
     """
-    Pick up to ``k`` chunks while avoiding too many results from the same budget.
+    Pick up to ``k`` chunks while avoiding too many results from the same document.
 
-    First, take a maximum of `max_chunks_per_budget` chunks per document
+    First, take a maximum of ``max_chunks_per_document`` chunks per document
     (retaining the highest-ranked ones) and set aside the remaining chunks for that document.
     If we still have fewer than ``k`` chunks, take turns picking one extra chunk
     from each document until we reach ``k`` or run out of chunks.
 
     :param matches: Ranked candidate chunks from the vector store.
     :param k: Maximum number of chunks to return.
-    :param max_chunks_per_budget: Initial limit per document before using leftover chunks.
+    :param max_chunks_per_document: Initial limit per document before using leftover chunks.
 
     :return: Up to ``k`` chunks balanced across documents.
     """
@@ -85,7 +86,7 @@ def _select_diverse_matches(
     # Phase 1: respect the ranking with a cap per document.
     for match in matches:
         doc_id = match.document_id
-        if counts_by_doc[doc_id] < max_chunks_per_budget:
+        if counts_by_doc[doc_id] < max_chunks_per_document:
             counts_by_doc[doc_id] += 1
             selected.append(match)
             if len(selected) == k:
@@ -119,6 +120,23 @@ def _match_rank_key(match: ChunkMatch, mode: SearchMode) -> tuple[float, ...]:
         negated_score = -(match.score if match.score is not None else float("-inf"))
         return (negated_score, distance, float(match.id))
     return (distance, float(match.id))
+
+
+def _scope_filters_to_document_type(
+    filters: SearchFilters | None,
+    document_type: DocumentType,
+) -> SearchFilters:
+    """
+    Return a copy of ``filters`` pinned to a single ``document_type``.
+
+    :param filters: Optional caller metadata filters.
+    :param document_type: Target document family identifier.
+
+    :return: ``SearchFilters`` scoped to ``[document_type]`` without mutating the caller's object.
+    """
+    if filters is None:
+        return SearchFilters(document_types=[document_type])
+    return filters.model_copy(update={"document_types": [document_type]})
 
 
 def _fuse_matches(
@@ -192,6 +210,7 @@ def _build_search_response(
             document_id=match.document_id,
             chunk_type=match.chunk_type,
             content=match.content,
+            document_type=match.document_type,
             distance=match.distance,
             score=match.score,
             rerank_score=rerank_scores_by_id.get(match.id) if rerank_scores_by_id is not None else None,
@@ -224,8 +243,8 @@ class SemanticRetriever:
     1. Discard matches beyond ``distance_threshold``, returning ``low_confidence=True``
        when none qualify rather than returning weak noise.
     2. Apply structured metadata filters (``SearchFilters``).
-    3. Cap chunks per budget (``max_chunks_per_budget``) and backfill leftover chunks
-       in rotating turns so no single historical budget dominates the results.
+    3. Cap chunks per document (``max_chunks_per_document``) and backfill leftover chunks
+       in rotating turns so no single document dominates the results.
     """
 
     def __init__(
@@ -240,7 +259,7 @@ class SemanticRetriever:
         iterative_scan: IterativeScanMode = "strict_order",
         ef_search: int = DEFAULT_HNSW_EF_SEARCH,
         distance_threshold: float = DEFAULT_RETRIEVAL_DISTANCE_THRESHOLD,
-        max_chunks_per_budget: int = DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_BUDGET,
+        max_chunks_per_document: int = DEFAULT_RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT,
     ) -> None:
         """
         Initialize the retriever with persistence, embedding, reranking, and retrieval discipline settings.
@@ -254,7 +273,7 @@ class SemanticRetriever:
         :param iterative_scan: pgvector ``hnsw.iterative_scan`` mode forwarded for filtered searches.
         :param ef_search: pgvector ``hnsw.ef_search`` beam width forwarded to repository searches.
         :param distance_threshold: Default maximum cosine distance cutoff.
-        :param max_chunks_per_budget: Default maximum chunks taken from one budget before using leftover chunks.
+        :param max_chunks_per_document: Default maximum chunks taken from one document before using leftover chunks.
         """
         # Keep embedder optional so search_router still opens the rag.search span and returns HTTP 503.
         self._repository = repository
@@ -266,28 +285,28 @@ class SemanticRetriever:
         self.iterative_scan: Final[IterativeScanMode] = iterative_scan
         self.ef_search: Final[int] = ef_search
         self.distance_threshold: Final[float] = distance_threshold
-        self.max_chunks_per_budget: Final[int] = max_chunks_per_budget
+        self.max_chunks_per_document: Final[int] = max_chunks_per_document
 
     def _resolve_search_params(
         self,
         *,
         k: int,
         distance_threshold: float | None,
-        max_chunks_per_budget: int | None,
+        max_chunks_per_document: int | None,
         rerank: bool | None,
     ) -> tuple[float, int, int, bool]:
         """
-        Resolve effective threshold, per-budget cap, candidate pool limit, and rerank flag.
+        Resolve effective threshold, per-document cap, candidate pool limit, and rerank flag.
 
         :param k: Requested maximum number of chunks to return.
         :param distance_threshold: Optional per-request cosine distance cutoff override.
-        :param max_chunks_per_budget: Optional override for the maximum chunks taken from one budget before using leftovers.
+        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftovers.
         :param rerank: Optional per-request reranking toggle (``None`` inherits ``self.reranker_enabled``).
 
         :return: Tuple of ``(effective_threshold, effective_cap, candidate_limit, effective_rerank)``.
         """
         effective_threshold = self.distance_threshold if distance_threshold is None else distance_threshold
-        effective_cap = self.max_chunks_per_budget if max_chunks_per_budget is None else max_chunks_per_budget
+        effective_cap = self.max_chunks_per_document if max_chunks_per_document is None else max_chunks_per_document
         effective_rerank = self.reranker_enabled if rerank is None else rerank
         if effective_rerank:
             # Retrieval followed by re-ranking: with k=5 and recall_top_k=50, 50 preliminary candidates are obtained efficiently,
@@ -377,7 +396,7 @@ class SemanticRetriever:
             ordered_matches, rerank_scores_by_id, reranked = matches, {}, False
             finished_at = db_finished_at
 
-        selected = _select_diverse_matches(ordered_matches, k=k, max_chunks_per_budget=effective_cap)
+        selected = _select_diverse_matches(ordered_matches, k=k, max_chunks_per_document=effective_cap)
         return _build_search_response(
             query=query,
             k=k,
@@ -441,18 +460,18 @@ class SemanticRetriever:
         mode: SearchMode = "vector",
         filters: SearchFilters | None = None,
         distance_threshold: float | None = None,
-        max_chunks_per_budget: int | None = None,
+        max_chunks_per_document: int | None = None,
         rerank: bool | None = None,
     ) -> SearchResponse:
         """
-        Embed ``query`` and return up to ``k`` chunks balanced across budgets under the active threshold.
+        Embed ``query`` and return up to ``k`` chunks balanced across documents under the active threshold.
 
         :param query: Normalized natural-language search query.
         :param k: Maximum number of chunks to return.
         :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param filters: Optional metadata filters constraining candidate chunks.
         :param distance_threshold: Optional per-request cosine distance cutoff override.
-        :param max_chunks_per_budget: Optional override for the maximum chunks taken from one budget before using leftover chunks.
+        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftover chunks.
         :param rerank: Optional per-request reranking toggle overriding ``self.reranker_enabled``.
 
         :return: ``SearchResponse`` containing ranked ``SearchResult`` items and latency breakdown.
@@ -464,7 +483,7 @@ class SemanticRetriever:
         effective_threshold, effective_cap, candidate_limit, effective_rerank = self._resolve_search_params(
             k=k,
             distance_threshold=distance_threshold,
-            max_chunks_per_budget=max_chunks_per_budget,
+            max_chunks_per_document=max_chunks_per_document,
             rerank=rerank,
         )
         active_reranker = self._reranker if effective_rerank else None
@@ -505,33 +524,34 @@ class SemanticRetriever:
         mode: SearchMode = "vector",
         filters: SearchFilters | None = None,
         distance_threshold: float | None = None,
-        max_chunks_per_budget: int | None = None,
+        max_chunks_per_document: int | None = None,
         rerank: bool | None = None,
         fusion: FusionStrategy = "round_robin",
         rerank_query: str | None = None,
+        document_types: list[DocumentType] | None = None,
     ) -> SearchResponse:
         """
-        Retrieve and fuse chunks across one or more reformulated or transformed sub-queries.
+        Retrieve and fuse chunks across one or more queries and one or more target document types.
 
-        Delegates directly to ``search`` for single-query inputs. For multiple queries,
-        batches embeddings in a single ``embed_many`` call, runs per-vector repository
-        lookups concurrently via ``asyncio.gather``, fuses per-query lists by ``fusion``
-        (``"round_robin"`` for topic coverage or ``"rrf"`` for consensus), optionally
-        reranks up to ``recall_top_k`` pooled candidates against ``rerank_query`` (or
-        ``" | ".join(queries)`` when omitted), and caps per-budget results across the
-        combined list.
+        Delegates directly to ``search`` for single-query, single-or-unscoped-document-type inputs.
+        For multiple queries or multiple target document types, embeds once (``embed_one`` for one
+        query, ``embed_many`` for multiple), runs concurrent lookups via ``asyncio.gather``,
+        fuses per-type sub-query lists via ``fusion``, merges across document types with
+        ``round_robin_merge`` without comparing raw distances or RRF scores across families,
+        optionally reranks up to ``recall_top_k`` candidates, and applies per-document diversity.
 
         :param queries: Non-empty list of non-blank search queries.
         :param k: Maximum number of chunks to return.
         :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param filters: Optional metadata filters constraining candidate chunks.
         :param distance_threshold: Optional per-request cosine distance cutoff override.
-        :param max_chunks_per_budget: Optional override for the maximum chunks taken from one budget before using leftover chunks.
+        :param max_chunks_per_document: Optional override for the maximum chunks taken from one document before using leftover chunks.
         :param rerank: Optional per-request reranking toggle overriding ``self.reranker_enabled``.
         :param fusion: Multi-query fusion mode (``"round_robin"`` or ``"rrf"``).
         :param rerank_query: Optional original caller query used for cross-encoder scoring and response metadata.
+        :param document_types: Optional target document types to query concurrently and merge round-robin.
 
-        :return: ``SearchResponse`` containing fused ``SearchResult`` items balanced across budgets.
+        :return: ``SearchResponse`` containing fused ``SearchResult`` items balanced across documents.
         :raises ValueError: If ``queries`` is empty or contains a blank string.
         :raises RetrieverUnavailableError: If the embedder is unconfigured or reranking is requested without a reranker.
         """
@@ -540,21 +560,27 @@ class SemanticRetriever:
         if self._embedder is None:
             raise RetrieverUnavailableError(_DETAIL_EMBEDDER_UNAVAILABLE)
 
-        if len(queries) == 1:
+        target_types = list(dict.fromkeys(document_types)) if document_types else []
+        if len(queries) == 1 and len(target_types) <= 1:
+            scoped_filters = (
+                _scope_filters_to_document_type(filters, target_types[0])
+                if len(target_types) == 1
+                else filters
+            )
             return await self.search(
                 query=queries[0],
                 k=k,
                 mode=mode,
-                filters=filters,
+                filters=scoped_filters,
                 distance_threshold=distance_threshold,
-                max_chunks_per_budget=max_chunks_per_budget,
+                max_chunks_per_document=max_chunks_per_document,
                 rerank=rerank,
             )
 
         effective_threshold, effective_cap, candidate_limit, effective_rerank = self._resolve_search_params(
             k=k,
             distance_threshold=distance_threshold,
-            max_chunks_per_budget=max_chunks_per_budget,
+            max_chunks_per_document=max_chunks_per_document,
             rerank=rerank,
         )
         active_reranker = self._reranker if effective_rerank else None
@@ -563,10 +589,19 @@ class SemanticRetriever:
             raise RetrieverUnavailableError(_DETAIL_RERANKER_UNAVAILABLE, reason="reranker_unavailable")
 
         started_at = time.perf_counter()
-        query_vectors = await self._embedder.embed_many(queries)
+        # Embed single-query multi-type inputs via embed_one to avoid batch-request wrapper overhead.
+        if len(queries) == 1:
+            query_vectors = [await self._embedder.embed_one(queries[0])]
+        else:
+            query_vectors = await self._embedder.embed_many(queries)
         embed_finished_at = time.perf_counter()
 
-        per_query_matches = list(
+        filter_groups = (
+            [_scope_filters_to_document_type(filters, doc_type) for doc_type in target_types]
+            if target_types
+            else [filters]
+        )
+        flat_matches = list(
             await asyncio.gather(
                 *(
                     self._fetch_matches(
@@ -574,21 +609,35 @@ class SemanticRetriever:
                         query_vector=query_vector,
                         candidate_limit=candidate_limit,
                         mode=mode,
-                        filters=filters,
+                        filters=group_filters,
                         distance_threshold=effective_threshold,
                     )
+                    for group_filters in filter_groups
                     for query_text, query_vector in zip(queries, query_vectors, strict=True)
                 )
             )
         )
         db_finished_at = time.perf_counter()
 
-        fused_matches = _fuse_matches(
-            per_query_matches,
-            fusion=fusion,
-            mode=mode,
-            rrf_k=self.rrf_k,
+        query_count = len(queries)
+        per_group_matches: list[list[ChunkMatch]] = [
+            flat_matches[idx * query_count]
+            if query_count == 1
+            else _fuse_matches(
+                flat_matches[idx * query_count : (idx + 1) * query_count],
+                fusion=fusion,
+                mode=mode,
+                rrf_k=self.rrf_k,
+            )
+            for idx in range(len(filter_groups))
+        ]
+        # Round-robin across document types avoids comparing raw cosine distances or SQL RRF scores across families.
+        fused_matches = (
+            round_robin_merge(per_group_matches, key=lambda match: match.id)
+            if len(per_group_matches) > 1
+            else per_group_matches[0]
         )
+
         # Score cross-encoder reranking against the caller's original query when provided so pipe-joined variants
         # or repeated terms do not skew relevance scoring; keep " | ".join(queries) for callers like RagEstimator.
         resolved_query = rerank_query.strip() if rerank_query and rerank_query.strip() else " | ".join(queries)

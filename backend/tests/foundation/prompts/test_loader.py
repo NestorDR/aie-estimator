@@ -11,6 +11,7 @@ from aie_estimator.foundation.prompts.loader import (
     render_metadata_extraction_prompt,
     render_query_reformulation_fallback_prompt,
     render_query_reformulation_prompt,
+    render_query_routing_prompt,
     render_query_transform_prompt,
     render_rag_estimation_prompt,
     render_tier_estimation_prompt,
@@ -415,6 +416,24 @@ def test_render_query_transform_templates_strict_undefined(
     """
     template = _ENV.get_template(template_path)
     with pytest.raises(UndefinedError, match=missing_var):
+        template.render()
+
+
+def test_render_query_routing_prompt_and_strict_undefined() -> None:
+    """
+    GIVEN a non-blank query string
+    WHEN render_query_routing_prompt renders query_routing/v1
+    THEN system.j2 describes all three document types and user.j2 embeds the query, raising UndefinedError when query is omitted.
+    """
+    query = "What did we discuss in the kickoff about SAP integration cost?"
+    system_prompt, user_prompt = render_query_routing_prompt(query=query)
+    for document_type in ("historical_budget", "meeting_transcript", "technical_doc"):
+        assert document_type in system_prompt
+    assert "<search_query>" in user_prompt
+    assert query in user_prompt
+
+    template = _ENV.get_template("query_routing/v1/user.j2")
+    with pytest.raises(UndefinedError, match=r"query"):
         template.render()
 
 

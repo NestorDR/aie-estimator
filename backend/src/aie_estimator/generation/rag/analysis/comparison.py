@@ -10,7 +10,7 @@ threshold calibration for ``TopicSegmentationChunker`` on transcripts.
 """
 
 # --- Python Standard Library ---
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Final
 
 # --- Third Party Libraries ---
@@ -116,8 +116,8 @@ def _preview(text: str, limit: int = _PREVIEW_LIMIT) -> str:
     return flat if len(flat) <= limit else f"{flat[: limit - 1]}..."
 
 
-def _summarize_tokens(chunks: Sequence[Chunk]) -> tuple[TokenDistribution, int, int, int]:
-    """Compute token distribution, orphan/obese counts, and total tokens for a chunk sequence."""
+def _summarize_tokens(chunks: list[Chunk]) -> tuple[TokenDistribution, int, int, int]:
+    """Compute token distribution, orphan/obese counts, and total tokens for a chunk list."""
     token_counts = [chunk.token_count for chunk in chunks]
     if not token_counts:
         return TokenDistribution(), 0, 0, 0
@@ -281,7 +281,7 @@ class ChunkingComparator:
 async def evaluate_transcript_segmentation(
     transcripts: list[TranscriptDocument],
     embedder: OpenAIEmbedder,
-    thresholds: Sequence[float] = DEFAULT_TRANSCRIPT_THRESHOLDS,
+    thresholds: tuple[float, ...] | list[float] = DEFAULT_TRANSCRIPT_THRESHOLDS,
 ) -> list[TranscriptThresholdResult]:
     """
     Evaluate ``TopicSegmentationChunker`` across candidate cosine similarity thresholds.

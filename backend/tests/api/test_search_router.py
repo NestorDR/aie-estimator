@@ -18,6 +18,7 @@ from structlog.testing import capture_logs
 from aie_estimator.api.rag import search_execution
 from aie_estimator.dependencies import (
     get_embedder,
+    get_query_router,
     get_query_transformer,
     get_reranker,
     get_semantic_retriever,
@@ -30,6 +31,7 @@ from aie_estimator.foundation.persistence.repositories.vector_store import (
 )
 from aie_estimator.generation.rag.query_transform import QueryTransformResult, QueryTransformer
 from aie_estimator.generation.rag.retriever import SemanticRetriever
+from aie_estimator.generation.rag.router import QueryRouter, RoutingDecision
 from aie_estimator.schemas.search import SearchFilters
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
@@ -46,6 +48,7 @@ def _build_client(
     retriever: SemanticRetriever | None = None,
     reranker: Any = None,
     query_transformer: Any = None,
+    query_router: Any = None,
     settings: Settings | None = None,
 ) -> Generator[TestClient]:
     """Yield a FastAPI ``TestClient`` with overridden search dependencies."""
@@ -53,6 +56,7 @@ def _build_client(
     app = create_app(settings=resolved_settings)
     app.dependency_overrides[get_settings] = lambda: resolved_settings
     app.dependency_overrides[get_query_transformer] = lambda: query_transformer
+    app.dependency_overrides[get_query_router] = lambda: query_router
     if retriever is not None:
         app.dependency_overrides[get_semantic_retriever] = lambda: retriever
     else:
@@ -77,6 +81,7 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
                 id=42,
                 document_id=7,
                 source_path="budgets/bud-1.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-1", "country": "ES", "total_estimated_hours": 320},
                 chunk_type="budget_component",
                 content="Secret chunk body text",
@@ -87,6 +92,7 @@ def test_search_returns_ranked_results_and_logs_without_raw_query() -> None:
                 id=99,
                 document_id=8,
                 source_path="budgets/bud-2.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-2"},
                 chunk_type="budget_segment",
                 content="Another chunk body",
@@ -189,7 +195,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
                         "query": "OAuth2 fintech portal",
                         "k": 4,
                         "distance_threshold": 0.45,
-                        "max_chunks_per_budget": 1,
+                        "max_chunks_per_document": 1,
                         "filters": request_filters,
                     },
                 )
@@ -250,8 +256,12 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         {"query": "valid", "transform": 123},
         {"query": "valid", "distance_threshold": -0.1},
         {"query": "valid", "distance_threshold": 2.5},
-        {"query": "valid", "max_chunks_per_budget": 0},
-        {"query": "valid", "max_chunks_per_budget": 51},
+        {"query": "valid", "max_chunks_per_document": 0},
+        {"query": "valid", "max_chunks_per_document": 51},
+        {"query": "valid", "max_chunks_per_budget": 2},
+        {"query": "valid", "collections": ["historical_budget"]},
+        {"query": "valid", "filters": {"document_types": []}},
+        {"query": "valid", "filters": {"document_types": ["   "]}},
         {"query": "valid", "unexpected": 1},
         {"query": "valid", "filters": {"unknown_filter": "x"}},
         {"query": "valid", "filters": {"client_sector": "finance"}},
@@ -272,8 +282,12 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
         "invalid-transform-int",
         "distance-threshold-negative",
         "distance-threshold-above-max",
-        "max-chunks-per-budget-zero",
-        "max-chunks-per-budget-above-max",
+        "max-chunks-per-document-zero",
+        "max-chunks-per-document-above-max",
+        "legacy-max-chunks-per-budget",
+        "removed-collections",
+        "empty-document-types",
+        "blank-document-type-entry",
         "extra-field",
         "extra-filter-field",
         "removed-singular-client-sector",
@@ -314,6 +328,7 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
                 id=77,
                 document_id=5,
                 source_path="budgets/hc-1.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "HC-1"},
                 chunk_type="budget_component",
                 content="HL7 FHIR R4 patient mapping",
@@ -462,6 +477,7 @@ def test_search_rerank_override_records_scores_and_telemetry() -> None:
                 id=10,
                 document_id=1,
                 source_path="budgets/bud-1.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-1"},
                 chunk_type="budget_component",
                 content="Generic middleware layer",
@@ -472,6 +488,7 @@ def test_search_rerank_override_records_scores_and_telemetry() -> None:
                 id=20,
                 document_id=2,
                 source_path="budgets/bud-2.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-2"},
                 chunk_type="budget_component",
                 content="HL7 FHIR R4 patient mapping",
@@ -538,6 +555,7 @@ def test_search_transform_fails_open_when_query_transformer_is_none() -> None:
                 id=10,
                 document_id=1,
                 source_path="budgets/bud-1.json",
+                document_type="historical_budget",
                 document_metadata={"budget_id": "BUD-1"},
                 chunk_type="budget_component",
                 content="OAuth2 SSO module",
@@ -604,6 +622,7 @@ def test_search_transform_dispatches_strategy_aware_fusion_and_telemetry(
                     id=10,
                     document_id=1,
                     source_path="budgets/bud-1.json",
+                document_type="historical_budget",
                     document_metadata={},
                     chunk_type="budget_component",
                     content="auth login module",
@@ -614,6 +633,7 @@ def test_search_transform_dispatches_strategy_aware_fusion_and_telemetry(
                     id=20,
                     document_id=2,
                     source_path="budgets/bud-2.json",
+                document_type="historical_budget",
                     document_metadata={},
                     chunk_type="budget_component",
                     content="shared identity service",
@@ -626,6 +646,7 @@ def test_search_transform_dispatches_strategy_aware_fusion_and_telemetry(
                     id=20,
                     document_id=2,
                     source_path="budgets/bud-2.json",
+                document_type="historical_budget",
                     document_metadata={},
                     chunk_type="budget_component",
                     content="shared identity service",
@@ -708,6 +729,7 @@ def test_search_transform_single_subquery_normalizes_response_query() -> None:
                 id=55,
                 document_id=5,
                 source_path="budgets/bud-5.json",
+                document_type="historical_budget",
                 document_metadata={},
                 chunk_type="budget_component",
                 content="React FastAPI auth portal",
@@ -741,3 +763,187 @@ def test_search_transform_single_subquery_normalizes_response_query() -> None:
     assert body["search_time_ms"] >= 7
     completed = next(entry for entry in logs if entry["event"] == "search_query_completed")
     assert completed["fusion_strategy"] == "none"
+
+
+def test_search_explicit_document_types_bypass_routing_when_disabled_and_rejects_unknown() -> None:
+    """
+    GIVEN routing_enabled=False and explicit filters.document_types
+    WHEN POST /api/v1/search is called with a valid DocumentType vs an unsupported value
+    THEN valid document_types run Level 0 routing at 0ms without calling QueryRouter and unknown types fail with HTTP 422.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=81,
+                document_id=9,
+                source_path="data/samples/transcripts_sample.json#TR-1",
+                document_type="meeting_transcript",
+                document_metadata={"transcript_id": "TR-1"},
+                chunk_type="transcript_topic",
+                content="Kickoff call notes",
+                metadata={},
+                distance=0.18,
+            )
+        ]
+    )
+    stub_router = AsyncMock(spec=QueryRouter)
+    settings = Settings(app_env=Environment.TEST, routing_enabled=False)
+
+    for client in _build_client(
+        embedder=embedder,
+        repository=repository,
+        query_router=stub_router,
+        settings=settings,
+    ):
+        resp_explicit = client.post(
+            _URL,
+            json={"query": "kickoff call", "filters": {"document_types": ["meeting_transcript"]}},
+        )
+        resp_unknown_dt = client.post(
+            _URL,
+            json={"query": "custom note", "filters": {"document_types": ["legacy_note"]}},
+        )
+
+    stub_router.route.assert_not_called()
+    assert resp_explicit.status_code == 200
+    body_explicit = resp_explicit.json()
+    assert body_explicit["routing_level"] == "explicit"
+    assert body_explicit["document_types_searched"] == ["meeting_transcript"]
+    assert body_explicit["routing_time_ms"] == 0
+    assert body_explicit["results"][0]["document_type"] == "meeting_transcript"
+    assert repository.search_by_cosine_distance.await_args_list[0].kwargs["filters"] == SearchFilters(
+        document_types=["meeting_transcript"]
+    )
+    assert resp_unknown_dt.status_code == 422
+
+
+def test_search_routing_enabled_without_llm_keys_uses_rules_or_skips_to_fallback() -> None:
+    """
+    GIVEN routing_enabled=True and query_router=None
+    WHEN POST /api/v1/search runs on a rule-matched query vs an unmatched query
+    THEN Level 1 rules resolve deterministically and unmatched queries log query_routing_skipped and search all document types.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=12,
+                document_id=2,
+                source_path="budgets/bud-2.json",
+                document_type="historical_budget",
+                document_metadata={},
+                chunk_type="budget_component",
+                content="SAP integration budget",
+                metadata={},
+                distance=0.14,
+            )
+        ]
+    )
+    settings = Settings(app_env=Environment.TEST, routing_enabled=True)
+
+    for client in _build_client(embedder=embedder, repository=repository, query_router=None, settings=settings):
+        with capture_logs() as logs_rules:
+            resp_rules = client.post(_URL, json={"query": "how much did SAP cost"})
+        with capture_logs() as logs_fallback:
+            resp_fallback = client.post(_URL, json={"query": "RBAC tenant isolation"})
+
+    assert resp_rules.status_code == 200
+    assert resp_rules.json()["routing_level"] == "rules"
+    assert resp_rules.json()["document_types_searched"] == ["historical_budget"]
+    assert any(
+        e["event"] == "query_routing_completed"
+        and e["level"] == "rules"
+        and e["document_types"] == ["historical_budget"]
+        for e in logs_rules
+    )
+
+    assert resp_fallback.status_code == 200
+    assert resp_fallback.json()["routing_level"] == "fallback"
+    assert resp_fallback.json()["document_types_searched"] == [
+        "historical_budget",
+        "meeting_transcript",
+        "technical_doc",
+    ]
+    assert repository.search_by_cosine_distance.await_count == 4  # 1 from rules + 3 from all-types fallback
+    assert any(
+        e["event"] == "query_routing_skipped" and e["reason"] == "credentials_unconfigured"
+        for e in logs_fallback
+    )
+
+
+def test_search_runs_routing_and_transform_concurrently_with_non_pii_telemetry() -> None:
+    """
+    GIVEN routing_enabled=True, transform=True, and stubbed QueryRouter + QueryTransformer
+    WHEN POST /api/v1/search executes
+    THEN both run concurrently, SearchResponse includes routing fields, and logs/spans exclude routing_reason and query.
+    """
+    embedder, repository = make_search_doubles(
+        matches=[
+            ChunkMatch(
+                id=31,
+                document_id=4,
+                source_path="docs/arch.json",
+                document_type="technical_doc",
+                document_metadata={},
+                chunk_type="doc_section",
+                content="SSO architecture spec",
+                metadata={},
+                distance=0.12,
+            )
+        ]
+    )
+    embedder.embed_many = AsyncMock(return_value=[[0.1] * EMBEDDING_DIMENSIONS, [0.2] * EMBEDDING_DIMENSIONS])
+    stub_transformer = AsyncMock(spec=QueryTransformer)
+    stub_transformer.transform = AsyncMock(
+        return_value=QueryTransformResult(
+            technique="expansion",
+            sub_queries=["SSO enterprise auth", "SAML identity federation"],
+            transform_time_ms=10,
+        )
+    )
+    stub_router = AsyncMock(spec=QueryRouter)
+    stub_router.route = AsyncMock(
+        return_value=RoutingDecision(
+            targets=["technical_doc"],
+            level="classifier",
+            reason="Secret diagnostic routing reason that must never leak to logs.",
+            routing_time_ms=8,
+        )
+    )
+    settings = Settings(app_env=Environment.TEST, routing_enabled=True)
+    mock_tracer, mock_span = make_mock_tracer()
+
+    with patch.object(search_execution, "_TRACER", mock_tracer):
+        for client in _build_client(
+            embedder=embedder,
+            repository=repository,
+            query_transformer=stub_transformer,
+            query_router=stub_router,
+            settings=settings,
+        ):
+            with capture_logs() as logs:
+                response = client.post(
+                    _URL,
+                    json={"query": "SSO identity federation architecture", "transform": True},
+                )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["routing_level"] == "classifier"
+    assert body["document_types_searched"] == ["technical_doc"]
+    assert body["routing_reason"] == "Secret diagnostic routing reason that must never leak to logs."
+    assert body["routing_time_ms"] == 8
+    assert body["transform_technique_used"] == "expansion"
+
+    attrs = span_attrs(mock_span)
+    assert attrs["search.routing_enabled"] is True
+    assert attrs["search.routing_level"] == "classifier"
+    assert attrs["search.document_types_searched"] == ("technical_doc",)
+    assert attrs["search.routing_time_ms"] == 8
+    assert "Secret diagnostic routing reason" not in str(attrs)
+
+    completed = next(entry for entry in logs if entry["event"] == "search_query_completed")
+    assert completed["routing_level"] == "classifier"
+    assert completed["document_types_searched"] == ["technical_doc"]
+    assert completed["routing_time_ms"] == 8
+    assert "Secret diagnostic routing reason" not in str(logs)
+    assert "SSO identity federation" not in str(logs)
