@@ -118,7 +118,7 @@ class Settings(BaseSettings):
     query_reformulator_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
 
     # Query transformation settings (RAG pipeline)
-    query_transform_enabled: bool = False
+    query_transform_enabled: bool = True
     query_transform_model: str = DEFAULT_FAST_PROFILE
     query_transform_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
     query_transform_max_subqueries: int = Field(
@@ -134,12 +134,12 @@ class Settings(BaseSettings):
     retrieval_rrf_k: int = Field(default=DEFAULT_RETRIEVAL_RRF_K, ge=1, le=1000)
 
     # Query routing settings (RAG pipeline)
-    routing_enabled: bool = False
+    routing_enabled: bool = True
     router_model: str = DEFAULT_FAST_PROFILE
     router_max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1)
 
     # Cross-encoder reranking settings (RAG pipeline)
-    reranker_enabled: bool = False
+    reranker_enabled: bool = True
     reranker_model: str = Field(default=DEFAULT_RERANKER_MODEL, min_length=1)
 
     # Temporal decay settings (RAG pipeline)

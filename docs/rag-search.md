@@ -38,13 +38,15 @@ Configuration combinations (`A`/`B`/`C`/`D`) without code changes:
 
 - **A (Vector)** / **B (Hybrid)**: `RERANKER_ENABLED=false` (or `"rerank": false`) with `"mode": "vector"` or `"mode": "hybrid"`.
 - **C (Vector+Rerank)** / **D (Hybrid+Rerank)**: `RERANKER_ENABLED=true` (or `"rerank": true`) with `"mode": "vector"` or `"mode": "hybrid"`.
-- **Query Transformation, Routing & Temporal Decay Toggles** (`QUERY_TRANSFORM_ENABLED=false`, `ROUTING_ENABLED=false`, and `TEMPORAL_DECAY_ENABLED=true` by default; `transform`, `routing`, and `temporal_decay` are overridable per request):
+- **Query Transformation, Routing & Temporal Decay Toggles** (`QUERY_TRANSFORM_ENABLED=true`, `RERANKER_ENABLED=true`, `ROUTING_ENABLED=true`, and `TEMPORAL_DECAY_ENABLED=true` by default; `transform`, `rerank`, `routing`, and `temporal_decay` are overridable per request):
   ```env
-  QUERY_TRANSFORM_ENABLED=false
+  QUERY_TRANSFORM_ENABLED=true
   QUERY_TRANSFORM_MODEL=reasoner-fast
   QUERY_TRANSFORM_MAX_TOKENS=6000
   QUERY_TRANSFORM_MAX_SUBQUERIES=4
-  ROUTING_ENABLED=false
+  RERANKER_ENABLED=true
+  RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+  ROUTING_ENABLED=true
   ROUTER_MODEL=reasoner-fast
   ROUTER_MAX_TOKENS=6000
   TEMPORAL_DECAY_ENABLED=true

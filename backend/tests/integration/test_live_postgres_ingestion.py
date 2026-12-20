@@ -99,6 +99,9 @@ def test_live_postgres_migrations_ingestion_and_forget_cli(
     monkeypatch.setenv("ENABLE_EXACT_CACHE", "false")
     monkeypatch.setenv("ENABLE_SEMANTIC_CACHE", "false")
     monkeypatch.setenv("ENABLE_OTEL_TRACING", "false")
+    monkeypatch.setenv("QUERY_TRANSFORM_ENABLED", "false")
+    monkeypatch.setenv("ROUTING_ENABLED", "false")
+    monkeypatch.setenv("RERANKER_ENABLED", "false")
 
     # Capture DB clock before the run so `finally` deletes only mappings created by this test.
     with psycopg.connect(**conn_kwargs) as conn:
@@ -390,6 +393,9 @@ async def _live_search_env(
     monkeypatch.setenv("ENABLE_EXACT_CACHE", "false")
     monkeypatch.setenv("ENABLE_SEMANTIC_CACHE", "false")
     monkeypatch.setenv("ENABLE_OTEL_TRACING", "false")
+    monkeypatch.setenv("QUERY_TRANSFORM_ENABLED", "false")
+    monkeypatch.setenv("ROUTING_ENABLED", "false")
+    monkeypatch.setenv("RERANKER_ENABLED", "false")
 
     pool = await open_pool(dev_settings)
     repo = VectorStoreRepository(pool)

@@ -233,7 +233,7 @@ def test_configure_logging_captures_callsite_parameters(capsys: pytest.CaptureFi
         ("hnsw_ef_search", 40),
         ("query_reformulator_model", "reasoner-fast"),
         ("query_reformulator_max_tokens", 6000),
-        ("query_transform_enabled", False),
+        ("query_transform_enabled", True),
         ("query_transform_model", "reasoner-fast"),
         ("query_transform_max_tokens", 6000),
         ("query_transform_max_subqueries", 4),
@@ -338,7 +338,7 @@ def test_settings_default_values(attr_name: str, expected_default: Any) -> None:
         ("QUERY_REFORMULATOR_MODEL", "reasoner-deep", "query_reformulator_model", "reasoner-deep"),
         ("QUERY_REFORMULATOR_MAX_TOKENS", "2048", "query_reformulator_max_tokens", 2048),
         # Query transformation
-        ("QUERY_TRANSFORM_ENABLED", "true", "query_transform_enabled", True),
+        ("QUERY_TRANSFORM_ENABLED", "false", "query_transform_enabled", False),
         ("QUERY_TRANSFORM_MODEL", "reasoner-deep", "query_transform_model", "reasoner-deep"),
         ("QUERY_TRANSFORM_MAX_TOKENS", "2048", "query_transform_max_tokens", 2048),
         ("QUERY_TRANSFORM_MAX_SUBQUERIES", "3", "query_transform_max_subqueries", 3),
@@ -688,9 +688,9 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert default_settings.retrieval_max_chunks_per_document == 2
     assert default_settings.retrieval_recall_top_k == 50
     assert default_settings.retrieval_rrf_k == 60
-    assert default_settings.reranker_enabled is False
+    assert default_settings.reranker_enabled is True
     assert default_settings.reranker_model == "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    assert default_settings.routing_enabled is False
+    assert default_settings.routing_enabled is True
     assert default_settings.router_model == "reasoner-fast"
     assert default_settings.router_max_tokens == 6000
     assert default_settings.temporal_decay_enabled is True
@@ -700,9 +700,9 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     monkeypatch.setenv("RETRIEVAL_MAX_CHUNKS_PER_DOCUMENT", "3")
     monkeypatch.setenv("RETRIEVAL_RECALL_TOP_K", "75")
     monkeypatch.setenv("RETRIEVAL_RRF_K", "30")
-    monkeypatch.setenv("RERANKER_ENABLED", "true")
+    monkeypatch.setenv("RERANKER_ENABLED", "false")
     monkeypatch.setenv("RERANKER_MODEL", "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1")
-    monkeypatch.setenv("ROUTING_ENABLED", "true")
+    monkeypatch.setenv("ROUTING_ENABLED", "false")
     monkeypatch.setenv("ROUTER_MODEL", "claude-haiku-5-5")
     monkeypatch.setenv("ROUTER_MAX_TOKENS", "1024")
     monkeypatch.setenv("TEMPORAL_DECAY_ENABLED", "false")
@@ -712,9 +712,9 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert env_settings.retrieval_max_chunks_per_document == 3
     assert env_settings.retrieval_recall_top_k == 75
     assert env_settings.retrieval_rrf_k == 30
-    assert env_settings.reranker_enabled is True
+    assert env_settings.reranker_enabled is False
     assert env_settings.reranker_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
-    assert env_settings.routing_enabled is True
+    assert env_settings.routing_enabled is False
     assert env_settings.router_model == "claude-haiku-5-5"
     assert env_settings.router_max_tokens == 1024
     assert env_settings.temporal_decay_enabled is False
@@ -726,9 +726,9 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
         retrieval_max_chunks_per_document=4,
         retrieval_recall_top_k=100,
         retrieval_rrf_k=80,
-        reranker_enabled=True,
+        reranker_enabled=False,
         reranker_model="custom/reranker",
-        routing_enabled=True,
+        routing_enabled=False,
         router_model="custom/router",
         router_max_tokens=2048,
         temporal_decay_enabled=False,
@@ -738,9 +738,9 @@ def test_settings_retrieval_discipline_defaults_and_env_overrides(monkeypatch: p
     assert kwarg_settings.retrieval_max_chunks_per_document == 4
     assert kwarg_settings.retrieval_recall_top_k == 100
     assert kwarg_settings.retrieval_rrf_k == 80
-    assert kwarg_settings.reranker_enabled is True
+    assert kwarg_settings.reranker_enabled is False
     assert kwarg_settings.reranker_model == "custom/reranker"
-    assert kwarg_settings.routing_enabled is True
+    assert kwarg_settings.routing_enabled is False
     assert kwarg_settings.router_model == "custom/router"
     assert kwarg_settings.router_max_tokens == 2048
     assert kwarg_settings.temporal_decay_enabled is False

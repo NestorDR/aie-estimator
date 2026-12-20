@@ -194,6 +194,7 @@ def test_search_with_filters_forwards_contract_and_records_non_pii_telemetry(
                     json={
                         "query": "OAuth2 fintech portal",
                         "k": 4,
+                        "routing": False,
                         "distance_threshold": 0.45,
                         "max_chunks_per_document": 1,
                         "filters": request_filters,
@@ -358,7 +359,7 @@ def test_search_hybrid_mode_forwards_request_and_records_mode_telemetry() -> Non
     with patch.object(search_execution, "_TRACER", mock_tracer):
         for client in _build_client(embedder=embedder, repository=repository):
             with capture_logs() as logs:
-                response = client.post(_URL, json={"query": "HL7 FHIR R4", "k": 3, "mode": "hybrid"})
+                response = client.post(_URL, json={"query": "HL7 FHIR R4", "k": 3, "mode": "hybrid", "rerank": False, "routing": False})
 
     assert response.status_code == 200
     body = response.json()
@@ -1064,6 +1065,7 @@ def test_search_temporal_decay_and_filtered_candidates_telemetry() -> None:
                     _URL,
                     json={
                         "query": "Python authentication",
+                        "routing": False,
                         "temporal_decay": True,
                         "filters": {"tech_stack": ["python"]},
                     },
@@ -1104,6 +1106,7 @@ def test_search_selective_filter_zero_matches_reports_zero_cardinality_and_no_de
             _URL,
             json={
                 "query": "Rust blockchain module",
+                "routing": False,
                 "temporal_decay": True,
                 "filters": {"tech_stack": ["rust"]},
             },
