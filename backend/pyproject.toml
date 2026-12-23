@@ -57,10 +57,12 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "datasets>=5.2.0",
     "pre-commit>=4.7.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",
     "pytest-env>=1.8.4",
+    "ragas>=0.4.4",
     "ruff>=0.17.3",
 ]
 
