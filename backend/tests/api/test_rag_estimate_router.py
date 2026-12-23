@@ -53,7 +53,7 @@ def _sample_estimate() -> Estimate:
                 tasks=[TaskItem(name="OAuth2 login", estimated_hours=60, sources=[12])],
             )
         ],
-        sources=[SourceCitation(source_id=12, relevance="high", used_for="OAuth2 reference")],
+        sources=[SourceCitation(chunk_id=12, relevance="high", used_for="OAuth2 reference")],
         assumptions=[],
         confidence="medium",
         reasoning="Grounded in historical chunk 12.",

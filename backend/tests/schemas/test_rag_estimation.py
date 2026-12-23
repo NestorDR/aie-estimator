@@ -51,12 +51,12 @@ def _valid_estimate_payload() -> dict[str, Any]:
         ],
         "sources": [
             {
-                "source_id": 12,
+                "chunk_id": 12,
                 "relevance": "high",
                 "used_for": "Baseline OAuth2 auth effort",
             },
             {
-                "source_id": 19,
+                "chunk_id": 19,
                 "relevance": "medium",
                 "used_for": "RBAC policy enforcement sizing",
             },
@@ -91,7 +91,7 @@ def test_estimate_valid_payload_and_whitespace_stripping() -> None:
     assert estimate.modules[0].name == "Authentication"
     assert estimate.modules[0].tasks[0].estimated_hours == 40
     assert estimate.modules[0].tasks[0].sources == [12]
-    assert estimate.sources[0].source_id == 12
+    assert estimate.sources[0].chunk_id == 12
     assert estimate.assumptions[0].impact == "high"
     assert estimate.confidence == "medium"
     assert estimate.reasoning == "Derived from chunks 12 and 19."
@@ -156,10 +156,10 @@ def test_estimate_rejects_invalid_inputs(
 @pytest.mark.parametrize(
     ("model_cls", "payload", "match_pattern"),
     [
-        (SourceCitation, {"source_id": 0, "relevance": "high", "used_for": "Auth"}, r"greater than or equal to 1"),
-        (SourceCitation, {"source_id": 1, "relevance": "invalid", "used_for": "Auth"}, r"Input should be"),
-        (SourceCitation, {"source_id": 1, "relevance": "high", "used_for": ""}, r"at least 1 character"),
-        (SourceCitation, {"source_id": 1, "relevance": "high", "used_for": "Auth", "extra": 1}, r"Extra inputs"),
+        (SourceCitation, {"chunk_id": 0, "relevance": "high", "used_for": "Auth"}, r"greater than or equal to 1"),
+        (SourceCitation, {"chunk_id": 1, "relevance": "invalid", "used_for": "Auth"}, r"Input should be"),
+        (SourceCitation, {"chunk_id": 1, "relevance": "high", "used_for": ""}, r"at least 1 character"),
+        (SourceCitation, {"chunk_id": 1, "relevance": "high", "used_for": "Auth", "extra": 1}, r"Extra inputs"),
         (Assumption, {"description": "", "impact": "low", "rationale": "Missing"}, r"at least 1 character"),
         (Assumption, {"description": "Scope", "impact": "critical", "rationale": "Missing"}, r"Input should be"),
         (TaskItem, {"name": "", "estimated_hours": 10}, r"at least 1 character"),
@@ -182,7 +182,7 @@ def test_estimate_rejects_invalid_inputs(
         ),
     ],
     ids=[
-        "citation_source_id_zero",
+        "citation_chunk_id_zero",
         "citation_invalid_relevance",
         "citation_empty_used_for",
         "citation_extra_field",
@@ -229,7 +229,7 @@ def test_assemble_result_preserves_kept_chunks_and_counts() -> None:
         distance=0.18,
     )
     result = AssembleResult(
-        context_block='<source id="7" document_id="2" chunk_type="budget_component">OAuth2 gateway</source>',
+        context_block='<source chunk_id="7" document_id="2" chunk_type="budget_component">OAuth2 gateway</source>',
         kept_chunks=[chunk],
         dropped_count=1,
         token_count=24,

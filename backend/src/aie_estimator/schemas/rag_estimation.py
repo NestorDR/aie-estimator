@@ -22,7 +22,7 @@ class SourceCitation(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    source_id: int = Field(ge=1, description="Identifier of the cited historical reference chunk.")
+    chunk_id: int = Field(ge=1, description="Identifier of the cited historical reference chunk.")
     relevance: Literal["high", "medium", "low"] = Field(
         description="How strongly this reference supports the estimate.",
     )

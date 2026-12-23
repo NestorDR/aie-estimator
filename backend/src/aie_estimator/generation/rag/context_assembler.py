@@ -46,7 +46,7 @@ def _wrap_chunk(chunk: SearchResult) -> str:
     ]
 
     attrs = [
-        f'id="{html.escape(str(chunk.chunk_id), quote=True)}"',
+        f'chunk_id="{html.escape(str(chunk.chunk_id), quote=True)}"',
         f'document_id="{html.escape(str(chunk.document_id), quote=True)}"',
         f'chunk_type="{html.escape(str(chunk.chunk_type), quote=True)}"',
     ]

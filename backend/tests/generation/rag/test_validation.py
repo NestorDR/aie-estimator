@@ -66,8 +66,8 @@ def _make_estimate(
         )
     ]
     default_sources = [
-        SourceCitation(source_id=10, relevance="high", used_for="Backend baseline"),
-        SourceCitation(source_id=20, relevance="medium", used_for="Frontend baseline"),
+        SourceCitation(chunk_id=10, relevance="high", used_for="Backend baseline"),
+        SourceCitation(chunk_id=20, relevance="medium", used_for="Frontend baseline"),
     ]
     return Estimate(
         total_estimated_hours=total_estimated_hours,
@@ -84,7 +84,7 @@ def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() ->
     """
     GIVEN an Estimate with valid and fabricated source IDs across top-level sources and module tasks
     WHEN validate_citations is called against retrieved chunks [10, 20]
-    THEN sorted unique fabricated source_id values are returned.
+    THEN sorted unique fabricated chunk_id values are returned.
     """
     estimate = _make_estimate(
         modules=[
@@ -97,8 +97,8 @@ def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() ->
             )
         ],
         sources=[
-            SourceCitation(source_id=10, relevance="high", used_for="API"),
-            SourceCitation(source_id=300, relevance="low", used_for="Hallucinated"),
+            SourceCitation(chunk_id=10, relevance="high", used_for="API"),
+            SourceCitation(chunk_id=300, relevance="low", used_for="Hallucinated"),
         ],
     )
 
@@ -162,7 +162,7 @@ def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() ->
                 total_estimated_hours=None,
                 duration_weeks=None,
                 modules=[],
-                sources=[SourceCitation(source_id=10, relevance="high", used_for="Unexpected citation")],
+                sources=[SourceCitation(chunk_id=10, relevance="high", used_for="Unexpected citation")],
                 insufficient_context_explanation="Unexpected sources.",
             ),
             False,
@@ -232,8 +232,8 @@ def test_strip_fabricated_citations_is_immutable_and_downgrades_confidence() -> 
             )
         ],
         sources=[
-            SourceCitation(source_id=10, relevance="high", used_for="API"),
-            SourceCitation(source_id=999, relevance="low", used_for="Fabricated"),
+            SourceCitation(chunk_id=10, relevance="high", used_for="API"),
+            SourceCitation(chunk_id=999, relevance="low", used_for="Fabricated"),
         ],
     )
 
@@ -241,12 +241,12 @@ def test_strip_fabricated_citations_is_immutable_and_downgrades_confidence() -> 
 
     assert stripped_count == 3
     assert sanitized.confidence == "low"
-    assert [c.source_id for c in sanitized.sources] == [10]
+    assert [c.chunk_id for c in sanitized.sources] == [10]
     assert sanitized.modules[0].tasks[0].sources == [10]
     assert sanitized.modules[0].tasks[1].sources == []
 
     # Input Estimate and its nested objects must remain completely unchanged.
     assert original.confidence == "high"
-    assert [c.source_id for c in original.sources] == [10, 999]
+    assert [c.chunk_id for c in original.sources] == [10, 999]
     assert original.modules[0].tasks[0].sources == [10, 999]
     assert original.modules[0].tasks[1].sources == [888]

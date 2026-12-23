@@ -6,7 +6,7 @@ Turns a raw client transcript into an hours-based ``Estimate`` grounded in retri
 historical budget chunks. Emits correlated stage-level observability across all five
 stages, supports optional retry-safe idempotency caching, returns ``confidence="insufficient"``
 right away without calling the LLM when no chunks qualify or fit in the input limit, and
-checks that every cited ``source_id`` is real and all fields agree (with at most one retry).
+checks that every cited ``chunk_id`` is real and all fields agree (with at most one retry).
 """
 
 # --- Python Standard Library ---
@@ -76,7 +76,7 @@ def _build_correction_feedback(
     """
     Describe invented citations and field contradictions for the single retry prompt.
 
-    :param fabricated_ids: Sorted cited ``source_id`` integers missing from retrieved chunks.
+    :param fabricated_ids: Sorted cited ``chunk_id`` integers missing from retrieved chunks.
     :param coherent: Whether the initial ``Estimate`` passed internal consistency (matching confidence, hours sum, and required fields).
     :param estimate: Initial ``Estimate`` returned by the LLM.
     :param valid_ids: Sorted list of valid ``chunk_id`` values present in ``<sources>``.
@@ -86,8 +86,8 @@ def _build_correction_feedback(
     parts: list[str] = []
     if fabricated_ids:
         parts.append(
-            f"Remove invalid source_id values {fabricated_ids}. "
-            f"Only cite source_id values present in <sources>: {valid_ids}."
+            f"Remove invalid chunk_id values {fabricated_ids}. "
+            f"Only cite chunk_id values present in <sources>: {valid_ids}."
         )
     if not coherent:
         if estimate.confidence == "insufficient":

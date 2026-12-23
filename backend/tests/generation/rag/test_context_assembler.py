@@ -77,7 +77,7 @@ def test_wrap_chunk_renders_full_provenance_and_omits_null_distance() -> None:
 
     wrapped = _wrap_chunk(chunk)
 
-    assert 'id="42"' in wrapped
+    assert 'chunk_id="42"' in wrapped
     assert 'document_id="7"' in wrapped
     assert 'chunk_type="budget_component"' in wrapped
     assert 'source_path="budgets/es-health.json"' in wrapped

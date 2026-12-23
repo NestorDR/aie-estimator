@@ -144,7 +144,7 @@ def _valid_estimate(*, sources: list[int] | None = None, top_source_ids: list[in
             )
         ],
         sources=[
-            SourceCitation(source_id=sid, relevance="high", used_for=f"Chunk {sid}")
+            SourceCitation(chunk_id=sid, relevance="high", used_for=f"Chunk {sid}")
             for sid in citation_ids
         ],
         assumptions=[
@@ -198,7 +198,7 @@ async def test_estimate_from_transcript_happy_path_runs_all_five_stages() -> Non
     call_kwargs = mock_call_llm.call_args.kwargs
     assert call_kwargs["response_model"] is Estimate
     assert call_kwargs["opts"] == GenerationOptions(model="reasoner-fast", max_tokens=8000)
-    assert '<source id="12"' in call_kwargs["user_prompt"]
+    assert '<source chunk_id="12"' in call_kwargs["user_prompt"]
     assert "<correction>" not in call_kwargs["user_prompt"]
     assert result == expected
 
@@ -374,7 +374,7 @@ async def test_estimate_from_transcript_retries_incoherent_insufficient_estimate
 @pytest.mark.anyio
 async def test_estimate_from_transcript_strips_unrepaired_citations_and_downgrades_to_low() -> None:
     """
-    GIVEN both initial and retry Estimates remaining coherent but still citing fabricated source_id 999
+    GIVEN both initial and retry Estimates remaining coherent but still citing fabricated chunk_id 999
     WHEN RagEstimator.estimate_from_transcript is awaited
     THEN fabricated citations are stripped, confidence is downgraded to 'low', and stripped_citations is logged.
     """
@@ -397,7 +397,7 @@ async def test_estimate_from_transcript_strips_unrepaired_citations_and_downgrad
 
     assert mock_call_llm.await_count == 2
     assert result.confidence == "low"
-    assert [c.source_id for c in result.sources] == [12]
+    assert [c.chunk_id for c in result.sources] == [12]
     assert result.modules[0].tasks[0].sources == [12]
 
     completed = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_completed"]

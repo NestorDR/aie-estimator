@@ -311,7 +311,7 @@ def test_render_rag_estimation_prompt_initial_and_correction() -> None:
         capabilities=["Stripe payment flow"],
         sector="ecommerce",
     )
-    context_block = '<source id="12" document_id="3" chunk_type="budget_component">Stripe gateway: 40h</source>'
+    context_block = '<source chunk_id="12" document_id="3" chunk_type="budget_component">Stripe gateway: 40h</source>'
 
     system_prompt, initial_user = render_rag_estimation_prompt(
         structured_query=query,
@@ -328,12 +328,12 @@ def test_render_rag_estimation_prompt_initial_and_correction() -> None:
     _, retry_user = render_rag_estimation_prompt(
         structured_query=query,
         context_block=context_block,
-        correction_feedback="Remove fabricated source_id values [999].",
+        correction_feedback="Remove fabricated chunk_id values [999].",
     )
     assert "<project_brief>" in retry_user
     assert "<sources>" in retry_user
     assert "<correction>" in retry_user
-    assert "Remove fabricated source_id values [999]." in retry_user
+    assert "Remove fabricated chunk_id values [999]." in retry_user
 
 
 def test_render_rag_estimation_user_template_strict_undefined() -> None:
