@@ -8,10 +8,10 @@ whitespace stripping so malformed LLM outputs fail at the schema boundary.
 """
 
 # --- Python Standard Library ---
-from typing import Literal
+from typing import Literal, Self
 
 # --- Third Party Libraries ---
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # --- App modules ---
 from aie_estimator.schemas.search import DEFAULT_SEARCH_K, SearchMode, SearchResult
@@ -44,18 +44,65 @@ class Assumption(BaseModel):
     rationale: str = Field(min_length=1, description="Reason this assumption was necessary.")
 
 
+class SourceReference(BaseModel):
+    """Line-level citation tying one task back to a retrieved chunk, its parent document, and verbatim text."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    chunk_id: int = Field(ge=1, description="Identifier of the cited historical reference chunk.")
+    document_id: int = Field(
+        ge=1,
+        description="Identifier of the parent historical document containing the cited chunk.",
+    )
+    evidence: str = Field(
+        min_length=1,
+        description="Verbatim text snippet quoted from the cited chunk supporting this task.",
+    )
+
+
 class TaskItem(BaseModel):
-    """One work task inside a module, with its estimated hours and the source IDs that support it."""
+    """One work task inside a module, with its grounded status, estimated hours, and verbatim evidence references."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, description="Concise name of the engineering task.")
     description: str | None = Field(default=None, description="Optional one-line task scope.")
-    estimated_hours: int = Field(ge=0, description="Estimated effort for this task in hours.")
-    sources: list[int] = Field(
-        default_factory=list,
-        description="Chunk IDs of the historical references used to estimate this task.",
+    estimated_hours: int | None = Field(
+        default=None,
+        ge=0,
+        description="Estimated effort for this task in hours, or null when ungrounded.",
     )
+    grounded: bool = Field(
+        default=False,
+        description="Whether this task is directly supported by retrieved historical references.",
+    )
+    sources: list[SourceReference] = Field(
+        default_factory=list,
+        description="Per-line historical evidence references supporting this task.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_grounding_integrity(self) -> Self:
+        """
+        Enforce strict separation between grounded tasks and ungrounded abstentions.
+
+        :return: Validated ``TaskItem`` instance.
+        :raises ValueError: If a grounded task lacks sources or hours, or an ungrounded task carries them.
+        """
+        if self.grounded:
+            # Grounded tasks must name at least one source chunk and a concrete hour number.
+            if not self.sources:
+                raise ValueError("Grounded tasks must include at least one SourceReference.")
+            if self.estimated_hours is None:
+                raise ValueError("Grounded tasks must include non-null estimated_hours.")
+            return self
+
+        # Ungrounded tasks represent abstentions and must never carry invented hours or partial citations.
+        if self.sources:
+            raise ValueError("Ungrounded tasks must have empty sources.")
+        if self.estimated_hours is not None:
+            raise ValueError("Ungrounded tasks must have null estimated_hours.")
+        return self
 
 
 class WorkModule(BaseModel):
@@ -108,6 +155,61 @@ class Estimate(BaseModel):
     insufficient_context_explanation: str | None = Field(
         default=None,
         description="Explanation of missing evidence when confidence is insufficient.",
+    )
+
+
+LineCitationStatus = Literal["grounded", "dangling", "insufficient"]
+
+
+class LineCitation(BaseModel):
+    """Verification outcome for a single task line inside an ``Estimate``."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    module_name: str = Field(min_length=1, description="Name of the module containing the audited task.")
+    task_name: str = Field(min_length=1, description="Name of the audited task line.")
+    status: LineCitationStatus = Field(
+        description="Verification status for this task line ('grounded', 'dangling', or 'insufficient').",
+    )
+    cited_chunk_ids: list[int] = Field(
+        default_factory=list,
+        description="Historical chunk identifiers cited by this task line.",
+    )
+    missing_chunk_ids: list[int] = Field(
+        default_factory=list,
+        description="Cited chunk identifiers absent from the retrieved context.",
+    )
+
+
+class CitationReport(BaseModel):
+    """Aggregate citation audit across all task lines and top-level references in an ``Estimate``."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    total_lines: int = Field(ge=0, description="Total number of task lines audited across all modules.")
+    grounded_lines: int = Field(
+        ge=0,
+        description="Count of grounded task lines whose citations all resolved to retrieved chunks.",
+    )
+    dangling_lines: int = Field(
+        ge=0,
+        description="Count of grounded task lines citing at least one missing chunk identifier.",
+    )
+    insufficient_lines: int = Field(
+        ge=0,
+        description="Count of task lines marked ungrounded due to insufficient evidence.",
+    )
+    verified_citations: list[int] = Field(
+        default_factory=list,
+        description="Sorted unique chunk identifiers verified against the retrieved context.",
+    )
+    dangling_citations: list[int] = Field(
+        default_factory=list,
+        description="Sorted unique cited chunk identifiers absent from the retrieved context.",
+    )
+    lines: list[LineCitation] = Field(
+        default_factory=list,
+        description="Per-task citation verification records in module and task order.",
     )
 
 

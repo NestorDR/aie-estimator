@@ -17,7 +17,14 @@ from aie_estimator.generation.rag.idempotency import IdempotencyConflictError, I
 from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.query_reformulation import EstimationQuery, ReformulationResult
-from aie_estimator.schemas.rag_estimation import Assumption, Estimate, SourceCitation, TaskItem, WorkModule
+from aie_estimator.schemas.rag_estimation import (
+    Assumption,
+    Estimate,
+    SourceCitation,
+    SourceReference,
+    TaskItem,
+    WorkModule,
+)
 from aie_estimator.schemas.search import SearchFilters, SearchResponse, SearchResult
 
 _CALL_LLM_TARGET: Final[str] = "aie_estimator.generation.rag.estimator.call_llm"
@@ -120,6 +127,19 @@ def _make_collaborators(
     return reformulator, retriever
 
 
+def _source_ref(chunk_id: int, document_id: int = 1, evidence: str = "Baseline effort snippet") -> SourceReference:
+    """
+    Build a ``SourceReference`` fixture for estimator tests.
+
+    :param chunk_id: Referenced chunk ID.
+    :param document_id: Referenced document ID.
+    :param evidence: Verbatim snippet.
+
+    :return: Populated ``SourceReference``.
+    """
+    return SourceReference(chunk_id=chunk_id, document_id=document_id, evidence=evidence)
+
+
 def _valid_estimate(*, sources: list[int] | None = None, top_source_ids: list[int] | None = None) -> Estimate:
     """
     Build a coherent ``Estimate`` fixture with customizable citation IDs.
@@ -129,7 +149,7 @@ def _valid_estimate(*, sources: list[int] | None = None, top_source_ids: list[in
 
     :return: Populated coherent ``Estimate`` fixture.
     """
-    task_sources = [12] if sources is None else sources
+    task_sources = [_source_ref(sid) for sid in ([12] if sources is None else sources)]
     citation_ids = [12, 19] if top_source_ids is None else top_source_ids
     return Estimate(
         total_estimated_hours=100,
@@ -138,8 +158,18 @@ def _valid_estimate(*, sources: list[int] | None = None, top_source_ids: list[in
             WorkModule(
                 name="Auth & Checkout",
                 tasks=[
-                    TaskItem(name="OAuth2 gateway", estimated_hours=60, sources=task_sources),
-                    TaskItem(name="Checkout cart", estimated_hours=40, sources=[19]),
+                    TaskItem(
+                        name="OAuth2 gateway",
+                        estimated_hours=60,
+                        grounded=True,
+                        sources=task_sources,
+                    ),
+                    TaskItem(
+                        name="Checkout cart",
+                        estimated_hours=40,
+                        grounded=True,
+                        sources=[_source_ref(19, evidence="Checkout cart module: 40 hours.")],
+                    ),
                 ],
             )
         ],
@@ -209,7 +239,13 @@ async def test_estimate_from_transcript_happy_path_runs_all_five_stages() -> Non
     assert completed[0]["kept_chunks"] == 2
     assert completed[0]["dropped_chunks"] == 0
     assert completed[0]["retried"] is False
-    assert completed[0]["stripped_citations"] == 0
+    assert completed[0]["dangling_citations_count"] == 0
+    verified = [entry for entry in captured_logs if entry.get("event") == "rag_citations_verified"]
+    assert len(verified) == 1
+    assert verified[0]["request_id"] == completed[0]["request_id"]
+    assert verified[0]["grounded_lines"] == 2
+    assert verified[0]["dangling_lines"] == 0
+    assert verified[0]["dangling_citations"] == []
     assert "alice@acme.test" not in str(captured_logs)
     assert "ACME" not in str(captured_logs)
 
@@ -324,8 +360,11 @@ async def test_estimate_from_transcript_retries_once_and_repairs_invalid_estimat
 
     completed = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_completed"]
     assert completed[0]["retried"] is True
-    assert completed[0]["stripped_citations"] == 0
+    assert completed[0]["dangling_citations_count"] == 0
     assert completed[0]["cost_usd"] == pytest.approx(0.0025)
+    verified = [entry for entry in captured_logs if entry.get("event") == "rag_citations_verified"]
+    assert verified[0]["retried"] is True
+    assert verified[0]["dangling_citations"] == []
 
 
 @pytest.mark.anyio
@@ -372,11 +411,11 @@ async def test_estimate_from_transcript_retries_incoherent_insufficient_estimate
 
 
 @pytest.mark.anyio
-async def test_estimate_from_transcript_strips_unrepaired_citations_and_downgrades_to_low() -> None:
+async def test_estimate_from_transcript_keeps_unrepaired_dangling_citations_visible_and_downgrades_to_low() -> None:
     """
     GIVEN both initial and retry Estimates remaining coherent but still citing fabricated chunk_id 999
     WHEN RagEstimator.estimate_from_transcript is awaited
-    THEN fabricated citations are stripped, confidence is downgraded to 'low', and stripped_citations is logged.
+    THEN dangling citations remain intact (not stripped), confidence becomes 'low', and warning telemetry is emitted.
     """
     reformulator, retriever = _make_collaborators()
     estimator = RagEstimator(reformulator, retriever)
@@ -397,13 +436,19 @@ async def test_estimate_from_transcript_strips_unrepaired_citations_and_downgrad
 
     assert mock_call_llm.await_count == 2
     assert result.confidence == "low"
-    assert [c.chunk_id for c in result.sources] == [12]
-    assert result.modules[0].tasks[0].sources == [12]
+    assert [c.chunk_id for c in result.sources] == [12, 999]
+    assert [ref.chunk_id for ref in result.modules[0].tasks[0].sources] == [12, 999]
+
+    dangling_logs = [entry for entry in captured_logs if entry.get("event") == "rag_citations_dangling_detected"]
+    assert len(dangling_logs) == 1
+    assert dangling_logs[0]["dangling_citations"] == [999]
+    assert dangling_logs[0]["dangling_lines"] == 1
 
     completed = [entry for entry in captured_logs if entry.get("event") == "rag_estimation_completed"]
     assert completed[0]["retried"] is True
-    assert completed[0]["stripped_citations"] == 2
+    assert completed[0]["dangling_citations_count"] == 1
     assert completed[0]["cost_usd"] is None
+    assert dangling_logs[0]["request_id"] == completed[0]["request_id"]
 
 
 @pytest.mark.anyio
@@ -423,8 +468,46 @@ async def test_estimate_from_transcript_strips_unrepaired_citations_and_downgrad
             "coherence_violation",
             r"coherence rules",
         ),
+        (
+            [
+                _make_llm_response(
+                    Estimate(
+                        total_estimated_hours=40,
+                        duration_weeks=2,
+                        modules=[
+                            WorkModule(
+                                name="Auth",
+                                tasks=[TaskItem(name="OAuth2", estimated_hours=None, grounded=False, sources=[])],
+                            )
+                        ],
+                        sources=[],
+                        confidence="low",
+                        reasoning="Only ungrounded tasks.",
+                        insufficient_context_explanation=None,
+                    )
+                ),
+                _make_llm_response(
+                    Estimate(
+                        total_estimated_hours=40,
+                        duration_weeks=2,
+                        modules=[
+                            WorkModule(
+                                name="Auth",
+                                tasks=[TaskItem(name="OAuth2", estimated_hours=None, grounded=False, sources=[])],
+                            )
+                        ],
+                        sources=[],
+                        confidence="low",
+                        reasoning="Only ungrounded tasks.",
+                        insufficient_context_explanation=None,
+                    )
+                ),
+            ],
+            "coherence_violation",
+            r"coherence rules",
+        ),
     ],
-    ids=["llm_provider_error", "unrepaired_coherence_violation"],
+    ids=["llm_provider_error", "unrepaired_coherence_violation", "all_ungrounded_non_insufficient"],
 )
 async def test_estimate_from_transcript_raises_rag_generation_error_on_failure(
     side_effect: list[Any],

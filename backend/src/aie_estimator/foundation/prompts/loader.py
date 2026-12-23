@@ -32,6 +32,7 @@ from aie_estimator.generation.conversation.tier_resolver import Tier
 from aie_estimator.settings import DEFAULT_QUERY_TRANSFORM_MAX_SUBQUERIES, get_settings
 
 _BASE_DIR: Final[Path] = Path(__file__).resolve().parent
+_DEFAULT_RAG_ESTIMATION_PROMPT_VERSION: Final[str] = "v2"
 _QUERY_TRANSFORM_TEMPLATES: Final[dict[str, str]] = {
     "expansion": "query_transform/v1/expand_system.j2",
     "decomposition": "query_transform/v1/decompose_system.j2",
@@ -240,6 +241,7 @@ def render_rag_estimation_prompt(
     structured_query: EstimationQuery,
     context_block: str,
     correction_feedback: str | None = None,
+    version: str | None = None,
 ) -> tuple[str, str]:
     """
     Render system and user prompts for grounded RAG software estimation.
@@ -247,13 +249,21 @@ def render_rag_estimation_prompt(
     :param structured_query: Distilled ``EstimationQuery`` project brief.
     :param context_block: Assembled XML ``<source>`` context string.
     :param correction_feedback: Optional validation feedback appended during corrective retry.
+    :param version: Optional ``rag_estimation`` template version (defaults to ``"v2"`` without
+        consulting ``active_prompt_version``).
 
     :return: Tuple of ``(system_prompt, user_prompt)`` ready for structured ``Estimate`` dispatch.
-    :raises jinja2.exceptions.TemplateNotFound: If templates for ``rag_estimation/v1`` do not exist.
+    :raises ValueError: If the requested ``rag_estimation`` prompt version directory does not exist.
+    :raises jinja2.exceptions.TemplateNotFound: If templates for the resolved version do not exist.
     :raises jinja2.exceptions.UndefinedError: If required context parameters are missing during rendering.
     """
-    system = _ENV.get_template("rag_estimation/v1/system.j2").render()
-    user = _ENV.get_template("rag_estimation/v1/user.j2").render(
+    # Default explicitly to v2 rather than Settings.active_prompt_version, which tracks CAG estimation templates.
+    target_version = resolve_prompt_version(
+        version or _DEFAULT_RAG_ESTIMATION_PROMPT_VERSION,
+        use_case="rag_estimation",
+    )
+    system = _ENV.get_template(f"rag_estimation/{target_version}/system.j2").render()
+    user = _ENV.get_template(f"rag_estimation/{target_version}/user.j2").render(
         project_brief_json=structured_query.model_dump_json(indent=2),
         context_block=context_block,
         correction_feedback=correction_feedback,

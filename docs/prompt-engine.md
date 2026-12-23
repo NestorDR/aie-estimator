@@ -10,7 +10,7 @@ The prompt template engine in [`loader.py`](../backend/src/aie_estimator/foundat
 - `query_reformulation/v1/`: Transcript-to-`EstimationQuery` extraction (`render_query_reformulation_prompt` over `system.j2` / `user.j2`) and degraded single-query rewrite fallback (`render_query_reformulation_fallback_prompt` over `fallback_system.j2` / `user.j2`); see [RAG Query Reformulation](rag-query-reformulation.md).
 - `query_transform/v1/`: Bounded search query expansion and multi-topic decomposition (`render_query_transform_prompt` over `expand_system.j2`, `decompose_system.j2`, and `user.j2`); see [RAG Semantic Search](rag-search.md).
 - `query_routing/v1/`: Closed-set multi-document-type query routing (`render_query_routing_prompt` over `system.j2` / `user.j2`); see [RAG Semantic Search](rag-search.md).
-- `rag_estimation/v1/`: Source-grounded hours estimation (`render_rag_estimation_prompt` over `system.j2` / `user.j2` with optional `<correction>` retry feedback); see [RAG Grounded Generation](rag-grounded-generation.md).
+- `rag_estimation/v2/` (default for `render_rag_estimation_prompt`, with `rag_estimation/v1/` retained for explicit `version="v1"` callers): Source-grounded hours estimation (`system.j2` / `user.j2` enforcing per-line `SourceReference` citations, `grounded=false` abstention, and optional `<correction>` retry feedback); see [RAG Grounded Generation](rag-grounded-generation.md).
 
 ---
 

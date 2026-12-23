@@ -303,8 +303,8 @@ def test_render_query_reformulation_user_template_strict_undefined() -> None:
 def test_render_rag_estimation_prompt_initial_and_correction() -> None:
     """
     GIVEN a structured EstimationQuery, assembled XML context_block, and optional correction_feedback
-    WHEN render_rag_estimation_prompt is called
-    THEN system.j2 enforces source-only grounding and user.j2 includes <project_brief>/<sources> with <correction> only on retry.
+    WHEN render_rag_estimation_prompt is called with default version
+    THEN rag_estimation/v2 enforces per-line SourceReference and grounded=false abstention, and user.j2 includes <correction> only on retry.
     """
     query = EstimationQuery(
         function="E-commerce checkout API",
@@ -318,6 +318,10 @@ def test_render_rag_estimation_prompt_initial_and_correction() -> None:
         context_block=context_block,
     )
     assert "ONLY from <source>" in system_prompt
+    assert "SourceReference" in system_prompt
+    assert "document_id" in system_prompt
+    assert "evidence" in system_prompt
+    assert "grounded: false" in system_prompt
     assert '`confidence`: `"insufficient"`' in system_prompt
     assert "<project_brief>" in initial_user
     assert "E-commerce checkout API" in initial_user
@@ -336,13 +340,51 @@ def test_render_rag_estimation_prompt_initial_and_correction() -> None:
     assert "Remove fabricated chunk_id values [999]." in retry_user
 
 
-def test_render_rag_estimation_user_template_strict_undefined() -> None:
+def test_render_rag_estimation_prompt_version_selection_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
-    GIVEN rag_estimation/v1/user.j2 rendered directly without required context variables
+    GIVEN explicit version='v1' and an unknown version='v99' with active_prompt_version='v3'
+    WHEN render_rag_estimation_prompt is called
+    THEN version='v1' renders v1 templates and version='v99' raises ValueError without consulting active_prompt_version.
+
+    :param monkeypatch: Pytest fixture to mutate environment variables cleanly.
+    """
+    monkeypatch.setenv("ACTIVE_PROMPT_VERSION", "v3")
+    query = EstimationQuery(
+        function="E-commerce checkout API",
+        capabilities=["Stripe payment flow"],
+        sector="ecommerce",
+    )
+    context_block = '<source chunk_id="12" document_id="3" chunk_type="budget_component">Stripe gateway: 40h</source>'
+
+    v1_system, v1_user = render_rag_estimation_prompt(
+        structured_query=query,
+        context_block=context_block,
+        version="v1",
+    )
+    assert "ONLY from <source>" in v1_system
+    assert "SourceReference" not in v1_system
+    assert "<project_brief>" in v1_user
+
+    with pytest.raises(ValueError, match=r"Invalid prompt version 'v99' for use case 'rag_estimation'"):
+        render_rag_estimation_prompt(
+            structured_query=query,
+            context_block=context_block,
+            version="v99",
+        )
+
+
+@pytest.mark.parametrize("template_path", ["rag_estimation/v1/user.j2", "rag_estimation/v2/user.j2"])
+def test_render_rag_estimation_user_template_strict_undefined(template_path: str) -> None:
+    """
+    GIVEN rag_estimation user templates rendered directly without required context variables
     WHEN StrictUndefined evaluates the template
     THEN UndefinedError is raised immediately.
+
+    :param template_path: Template path relative to foundation/prompts/.
     """
-    template = _ENV.get_template("rag_estimation/v1/user.j2")
+    template = _ENV.get_template(template_path)
     with pytest.raises(UndefinedError, match=r"project_brief_json"):
         template.render(context_block="", correction_feedback=None)
 

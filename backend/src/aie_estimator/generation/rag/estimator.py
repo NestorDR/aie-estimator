@@ -27,11 +27,10 @@ from aie_estimator.generation.rag.query_reformulator import QueryReformulator
 from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.generation.rag.validation import (
     check_coherence,
-    strip_fabricated_citations,
-    validate_citations,
+    verify_citations,
 )
 from aie_estimator.schemas.query_reformulation import EstimationQuery
-from aie_estimator.schemas.rag_estimation import Estimate
+from aie_estimator.schemas.rag_estimation import CitationReport, Estimate
 from aie_estimator.schemas.search import DEFAULT_SEARCH_K, SearchMode
 from aie_estimator.settings import (
     DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS,
@@ -68,7 +67,7 @@ def _insufficient_estimate(explanation: str) -> Estimate:
 
 def _build_correction_feedback(
     *,
-    fabricated_ids: list[int],
+    citation_report: CitationReport,
     coherent: bool,
     estimate: Estimate,
     valid_ids: list[int],
@@ -76,7 +75,7 @@ def _build_correction_feedback(
     """
     Describe invented citations and field contradictions for the single retry prompt.
 
-    :param fabricated_ids: Sorted cited ``chunk_id`` integers missing from retrieved chunks.
+    :param citation_report: Citation audit result identifying any dangling ``chunk_id`` values.
     :param coherent: Whether the initial ``Estimate`` passed internal consistency (matching confidence, hours sum, and required fields).
     :param estimate: Initial ``Estimate`` returned by the LLM.
     :param valid_ids: Sorted list of valid ``chunk_id`` values present in ``<sources>``.
@@ -84,10 +83,11 @@ def _build_correction_feedback(
     :return: Concise corrective instruction string for ``<correction>``.
     """
     parts: list[str] = []
-    if fabricated_ids:
+    if citation_report.dangling_citations:
         parts.append(
-            f"Remove invalid chunk_id values {fabricated_ids}. "
-            f"Only cite chunk_id values present in <sources>: {valid_ids}."
+            f"Remove invalid chunk_id values {citation_report.dangling_citations}. "
+            f"Every SourceReference must copy an exact integer chunk_id and matching integer document_id from the same <source> tag in <sources> ({valid_ids}) "
+            "with a verbatim evidence quote, or mark unsupported tasks with grounded=false, estimated_hours=null, and sources=[]."
         )
     if not coherent:
         if estimate.confidence == "insufficient":
@@ -96,11 +96,17 @@ def _build_correction_feedback(
                 "duration_weeks=null, modules=[], sources=[], and provide a non-empty insufficient_context_explanation."
             )
         else:
-            task_sum = sum(task.estimated_hours for module in estimate.modules for task in module.tasks)
+            # TaskItem guarantees non-null estimated_hours appears only on grounded tasks.
+            grounded_sum = sum(
+                task.estimated_hours
+                for module in estimate.modules
+                for task in module.tasks
+                if task.estimated_hours is not None
+            )
             parts.append(
-                f"Ensure modules is non-empty, duration_weeks >= 1, insufficient_context_explanation is null, and "
-                f"total_estimated_hours ({estimate.total_estimated_hours}) equals the sum of all "
-                f"task estimated_hours ({task_sum}) and is > 0."
+                f"Ensure modules is non-empty with at least one grounded=true task, duration_weeks >= 1, "
+                f"insufficient_context_explanation is null, and total_estimated_hours ({estimate.total_estimated_hours}) "
+                f"equals the sum of grounded task estimated_hours ({grounded_sum}) and is > 0."
             )
     return " ".join(parts)
 
@@ -181,6 +187,91 @@ class RagEstimator:
             )
             raise RagGenerationError(f"Grounded estimation failed: {type(e).__name__}") from e
         return estimate, response
+
+    async def _validate_estimate(
+        self,
+        *,
+        estimate: Estimate,
+        response: dict[str, Any],
+        structured_query: EstimationQuery,
+        context_block: str,
+        valid_ids: set[int],
+        request_id: str,
+        costs: list[float | None],
+    ) -> tuple[Estimate, CitationReport, bool, str]:
+        """
+        Verify citations and coherence on ``estimate``, retrying once on violations.
+
+        :param estimate: Candidate ``Estimate`` from initial LLM generation.
+        :param response: Provider metadata dictionary for the initial generation.
+        :param structured_query: Distilled ``EstimationQuery`` used on retry.
+        :param context_block: Assembled XML ``<source>`` context used on retry.
+        :param valid_ids: Set of retrieved ``chunk_id`` values shown to the LLM.
+        :param request_id: Correlation identifier for structured logs.
+        :param costs: Mutable list collecting USD costs across initial and retry calls.
+
+        :return: Tuple of ``(final_estimate, citation_report, retried, reported_model)``.
+        :raises RagGenerationError: If coherence fails even after corrective retry.
+        """
+        retried = False
+        with log_stage("validation", request_id, model=self.model):
+            # Audit both task-line SourceReference items and top-level SourceCitation entries.
+            citation_report = verify_citations(estimate, valid_ids)
+            # Check for coherence violations (confirming fields and grounded task hour sums agree).
+            coherent = check_coherence(estimate)
+            if citation_report.dangling_citations or not coherent:
+                # Allow one corrective retry with explicit feedback before accepting degraded citations or failing.
+                retried = True
+                feedback = _build_correction_feedback(
+                    citation_report=citation_report,
+                    coherent=coherent,
+                    estimate=estimate,
+                    valid_ids=sorted(valid_ids),
+                )
+                estimate, response = await self._generate(
+                    structured_query=structured_query,
+                    context_block=context_block,
+                    request_id=request_id,
+                    correction_feedback=feedback,
+                )
+                costs.append(response.get("cost_usd"))
+                citation_report = verify_citations(estimate, valid_ids)
+                coherent = check_coherence(estimate)
+
+            reported_model = str(response.get("model") or self.model)
+            log.info(
+                "rag_citations_verified",
+                request_id=request_id,
+                total_lines=citation_report.total_lines,
+                grounded_lines=citation_report.grounded_lines,
+                dangling_lines=citation_report.dangling_lines,
+                insufficient_lines=citation_report.insufficient_lines,
+                verified_citations=citation_report.verified_citations,
+                dangling_citations=citation_report.dangling_citations,
+                retried=retried,
+            )
+            if not coherent:
+                log.error(
+                    "rag_estimation_failed",
+                    request_id=request_id,
+                    error_type="coherence_violation",
+                    model=reported_model,
+                    retried=retried,
+                )
+                raise RagGenerationError("Estimate violates confidence or hour-sum coherence rules.")
+
+            if citation_report.dangling_citations:
+                # Keep unrepaired dangling citations visible instead of stripping them; coherent
+                # estimates with cited chunks cannot have confidence="insufficient".
+                log.warning(
+                    "rag_citations_dangling_detected",
+                    request_id=request_id,
+                    dangling_citations=citation_report.dangling_citations,
+                    dangling_lines=citation_report.dangling_lines,
+                )
+                estimate = estimate.model_copy(update={"confidence": "low"})
+
+        return estimate, citation_report, retried, reported_model
 
     async def _cache_idempotent_estimate(
         self,
@@ -315,48 +406,16 @@ class RagEstimator:
             )
 
         costs: list[float | None] = [response.get("cost_usd")]
-        retried = False
-        stripped_citations = 0
-
-        with log_stage("validation", request_id, model=self.model):
-            # Check if the estimate's citations are fabricated (referencing chunks that were not provided).
-            fabricated = validate_citations(estimate, assembled.kept_chunks)
-            # Check for coherence violations (confirming fields and task hour sums agree with one another).
-            coherent = check_coherence(estimate)
-            if fabricated or not coherent:
-                # Allow one corrective retry with explicit feedback before stripping citations or failing.
-                retried = True
-                valid_ids_sorted = sorted(chunk.chunk_id for chunk in assembled.kept_chunks)
-                feedback = _build_correction_feedback(
-                    fabricated_ids=fabricated,
-                    coherent=coherent,
-                    estimate=estimate,
-                    valid_ids=valid_ids_sorted,
-                )
-                estimate, response = await self._generate(
-                    structured_query=reformulation.query,
-                    context_block=assembled.context_block,
-                    request_id=request_id,
-                    correction_feedback=feedback,
-                )
-                costs.append(response.get("cost_usd"))
-                fabricated = validate_citations(estimate, assembled.kept_chunks)
-                coherent = check_coherence(estimate)
-
-            reported_model = response.get("model") or self.model
-            if not coherent:
-                log.error(
-                    "rag_estimation_failed",
-                    request_id=request_id,
-                    error_type="coherence_violation",
-                    model=reported_model,
-                    retried=retried,
-                )
-                raise RagGenerationError("Estimate violates confidence or hour-sum coherence rules.")
-
-            if fabricated:
-                valid_ids = {chunk.chunk_id for chunk in assembled.kept_chunks}
-                estimate, stripped_citations = strip_fabricated_citations(estimate, valid_ids)
+        valid_ids = {chunk.chunk_id for chunk in assembled.kept_chunks}
+        estimate, citation_report, retried, reported_model = await self._validate_estimate(
+            estimate=estimate,
+            response=response,
+            structured_query=reformulation.query,
+            context_block=assembled.context_block,
+            valid_ids=valid_ids,
+            request_id=request_id,
+            costs=costs,
+        )
 
         present_costs = [c for c in costs if c is not None]
         total_cost = sum(present_costs) if present_costs else None
@@ -368,7 +427,7 @@ class RagEstimator:
             dropped_chunks=assembled.dropped_count,
             context_tokens=assembled.token_count,
             retried=retried,
-            stripped_citations=stripped_citations,
+            dangling_citations_count=len(citation_report.dangling_citations),
             model=reported_model,
             cost_usd=total_cost,
         )

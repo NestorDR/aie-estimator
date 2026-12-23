@@ -1,0 +1,15 @@
+<project_brief>
+{{ project_brief_json }}
+</project_brief>
+
+<sources>
+{{ context_block }}
+</sources>
+{% if correction_feedback %}
+
+<correction>
+{{ correction_feedback }}
+</correction>
+{% endif %}
+
+Produce a grounded `Estimate` with per-line `SourceReference` citations (`chunk_id`, `document_id`, verbatim `evidence`) or `grounded: false` abstentions for the project brief above using ONLY the provided `<sources>`.

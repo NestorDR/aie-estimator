@@ -28,7 +28,13 @@ from aie_estimator.generation.rag.idempotency import IdempotencyStore
 from aie_estimator.generation.rag.query_reformulator import QueryReformulationError, QueryReformulator
 from aie_estimator.generation.rag.retriever import RetrieverUnavailableError, SemanticRetriever
 from aie_estimator.schemas.query_reformulation import EstimationQuery, ReformulationResult
-from aie_estimator.schemas.rag_estimation import Estimate, SourceCitation, TaskItem, WorkModule
+from aie_estimator.schemas.rag_estimation import (
+    Estimate,
+    SourceCitation,
+    SourceReference,
+    TaskItem,
+    WorkModule,
+)
 from aie_estimator.schemas.search import SearchResponse, SearchResult
 from aie_estimator.server import create_app
 from aie_estimator.settings import Environment, Settings
@@ -50,7 +56,20 @@ def _sample_estimate() -> Estimate:
         modules=[
             WorkModule(
                 name="Authentication",
-                tasks=[TaskItem(name="OAuth2 login", estimated_hours=60, sources=[12])],
+                tasks=[
+                    TaskItem(
+                        name="OAuth2 login",
+                        estimated_hours=60,
+                        grounded=True,
+                        sources=[
+                            SourceReference(
+                                chunk_id=12,
+                                document_id=1,
+                                evidence="OAuth2 login effort: 60 hours.",
+                            )
+                        ],
+                    )
+                ],
             )
         ],
         sources=[SourceCitation(chunk_id=12, relevance="high", used_for="OAuth2 reference")],

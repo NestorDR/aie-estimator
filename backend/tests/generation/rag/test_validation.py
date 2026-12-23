@@ -1,5 +1,5 @@
 # tests/generation/rag/test_validation.py
-"""Unit tests for grounded RAG citation validation, coherence checking, and immutable stripping."""
+"""Unit tests for grounded RAG citation verification and coherence checking."""
 
 # --- Python Standard Library ---
 from typing import Literal
@@ -8,31 +8,27 @@ from typing import Literal
 import pytest
 
 # --- App modules ---
-from aie_estimator.generation.rag.validation import (
-    check_coherence,
-    strip_fabricated_citations,
-    validate_citations,
+from aie_estimator.generation.rag.validation import check_coherence, verify_citations
+from aie_estimator.schemas.rag_estimation import (
+    Estimate,
+    SourceCitation,
+    SourceReference,
+    TaskItem,
+    WorkModule,
 )
-from aie_estimator.schemas.rag_estimation import Estimate, SourceCitation, TaskItem, WorkModule
-from aie_estimator.schemas.search import SearchResult
 
 
-def _make_chunk(chunk_id: int) -> SearchResult:
+def _source_ref(chunk_id: int, document_id: int = 1, evidence: str = "Baseline effort snippet") -> SourceReference:
     """
-    Build a minimal ``SearchResult`` with the given ``chunk_id``.
+    Build a minimal ``SourceReference`` fixture for validation tests.
 
-    :param chunk_id: Chunk identifier assigned to the fixture.
+    :param chunk_id: Chunk identifier referenced by the task.
+    :param document_id: Parent document identifier.
+    :param evidence: Verbatim snippet attributed to the chunk.
 
-    :return: Populated ``SearchResult`` fixture.
+    :return: Populated ``SourceReference`` instance.
     """
-    return SearchResult(
-        chunk_id=chunk_id,
-        document_id=1,
-        chunk_type="budget_component",
-        document_type="historical_budget",
-        content="Auth module 40h",
-        distance=0.2,
-    )
+    return SourceReference(chunk_id=chunk_id, document_id=document_id, evidence=evidence)
 
 
 def _make_estimate(
@@ -60,8 +56,18 @@ def _make_estimate(
         WorkModule(
             name="Core",
             tasks=[
-                TaskItem(name="API", estimated_hours=60, sources=[10]),
-                TaskItem(name="UI", estimated_hours=40, sources=[20]),
+                TaskItem(
+                    name="API",
+                    estimated_hours=60,
+                    grounded=True,
+                    sources=[_source_ref(10)],
+                ),
+                TaskItem(
+                    name="UI",
+                    estimated_hours=40,
+                    grounded=True,
+                    sources=[_source_ref(20)],
+                ),
             ],
         )
     ]
@@ -80,19 +86,35 @@ def _make_estimate(
     )
 
 
-def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() -> None:
+def test_verify_citations_reports_grounded_dangling_and_insufficient_lines() -> None:
     """
-    GIVEN an Estimate with valid and fabricated source IDs across top-level sources and module tasks
-    WHEN validate_citations is called against retrieved chunks [10, 20]
-    THEN sorted unique fabricated chunk_id values are returned.
+    GIVEN an Estimate with grounded, dangling (task-level and top-level), and insufficient lines
+    WHEN verify_citations is called against retrieved chunks {10, 20}
+    THEN CitationReport accurately classifies every line and aggregates verified and dangling chunk IDs.
     """
     estimate = _make_estimate(
         modules=[
             WorkModule(
                 name="Core",
                 tasks=[
-                    TaskItem(name="API", estimated_hours=60, sources=[10, 999]),
-                    TaskItem(name="UI", estimated_hours=40, sources=[500, 999]),
+                    TaskItem(
+                        name="API",
+                        estimated_hours=60,
+                        grounded=True,
+                        sources=[_source_ref(10), _source_ref(999)],
+                    ),
+                    TaskItem(
+                        name="UI",
+                        estimated_hours=40,
+                        grounded=True,
+                        sources=[_source_ref(20), _source_ref(20)],
+                    ),
+                    TaskItem(
+                        name="Loyalty",
+                        estimated_hours=None,
+                        grounded=False,
+                        sources=[],
+                    ),
                 ],
             )
         ],
@@ -102,16 +124,91 @@ def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() ->
         ],
     )
 
-    fabricated = validate_citations(estimate, [_make_chunk(10), _make_chunk(20)])
+    report = verify_citations(estimate, {10, 20})
 
-    assert fabricated == [300, 500, 999]
-    assert validate_citations(_make_estimate(), [_make_chunk(10), _make_chunk(20)]) == []
+    assert report.total_lines == 3
+    assert report.grounded_lines == 1
+    assert report.dangling_lines == 1
+    assert report.insufficient_lines == 1
+    assert report.verified_citations == [10, 20]
+    assert report.dangling_citations == [300, 999]
+    assert [line.status for line in report.lines] == ["dangling", "grounded", "insufficient"]
+    assert report.lines[0].missing_chunk_ids == [999]
+    assert report.lines[1].cited_chunk_ids == [20]
+    assert report.lines[2].cited_chunk_ids == []
+
+
+def test_verify_citations_detects_top_level_only_dangling_citation() -> None:
+    """
+    GIVEN an Estimate whose task lines are all grounded but top-level sources cite missing chunk 300
+    WHEN verify_citations is called against {10, 20}
+    THEN dangling_lines is 0 while dangling_citations contains [300].
+    """
+    estimate = _make_estimate(
+        sources=[
+            SourceCitation(chunk_id=10, relevance="high", used_for="API"),
+            SourceCitation(chunk_id=300, relevance="low", used_for="Top-level fabrication"),
+        ],
+    )
+
+    report = verify_citations(estimate, {10, 20})
+
+    assert report.total_lines == 2
+    assert report.grounded_lines == 2
+    assert report.dangling_lines == 0
+    assert report.dangling_citations == [300]
+    assert report.verified_citations == [10, 20]
 
 
 @pytest.mark.parametrize(
     ("estimate", "expected"),
     [
         (_make_estimate(), True),
+        (
+            _make_estimate(
+                total_estimated_hours=60,
+                modules=[
+                    WorkModule(
+                        name="Mixed",
+                        tasks=[
+                            TaskItem(
+                                name="API",
+                                estimated_hours=60,
+                                grounded=True,
+                                sources=[_source_ref(10)],
+                            ),
+                            TaskItem(
+                                name="Loyalty",
+                                estimated_hours=None,
+                                grounded=False,
+                                sources=[],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            True,
+        ),
+        (
+            _make_estimate(
+                confidence="low",
+                total_estimated_hours=40,
+                modules=[
+                    WorkModule(
+                        name="UngroundedOnly",
+                        tasks=[
+                            TaskItem(
+                                name="Loyalty",
+                                estimated_hours=None,
+                                grounded=False,
+                                sources=[],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            False,
+        ),
         (
             _make_estimate(
                 confidence="insufficient",
@@ -186,6 +283,8 @@ def test_validate_citations_detects_top_level_and_task_level_fabricated_ids() ->
     ],
     ids=[
         "valid_numeric",
+        "valid_mixed_grounded_and_ungrounded",
+        "all_ungrounded_non_insufficient_rejected",
         "valid_insufficient",
         "insufficient_with_hours",
         "insufficient_with_duration",
@@ -206,47 +305,9 @@ def test_check_coherence_enforces_confidence_and_hour_sum_invariants(
     """
     GIVEN coherent and incoherent Estimate instances
     WHEN check_coherence is called
-    THEN True is returned only when confidence mode and task hour summation invariants hold.
+    THEN True is returned only when confidence mode and grounded task hour summation invariants hold.
 
     :param estimate: Estimate instance under test.
     :param expected: Expected boolean coherence verdict.
     """
     assert check_coherence(estimate) is expected
-
-
-def test_strip_fabricated_citations_is_immutable_and_downgrades_confidence() -> None:
-    """
-    GIVEN an Estimate with valid and fabricated citations across sources and tasks
-    WHEN strip_fabricated_citations runs
-    THEN fabricated citations are removed, confidence becomes 'low', exact stripped count is returned, and the input Estimate is not mutated.
-    """
-    original = _make_estimate(
-        confidence="high",
-        modules=[
-            WorkModule(
-                name="Core",
-                tasks=[
-                    TaskItem(name="API", estimated_hours=60, sources=[10, 999]),
-                    TaskItem(name="UI", estimated_hours=40, sources=[888]),
-                ],
-            )
-        ],
-        sources=[
-            SourceCitation(chunk_id=10, relevance="high", used_for="API"),
-            SourceCitation(chunk_id=999, relevance="low", used_for="Fabricated"),
-        ],
-    )
-
-    sanitized, stripped_count = strip_fabricated_citations(original, {10, 20})
-
-    assert stripped_count == 3
-    assert sanitized.confidence == "low"
-    assert [c.chunk_id for c in sanitized.sources] == [10]
-    assert sanitized.modules[0].tasks[0].sources == [10]
-    assert sanitized.modules[0].tasks[1].sources == []
-
-    # Input Estimate and its nested objects must remain completely unchanged.
-    assert original.confidence == "high"
-    assert [c.chunk_id for c in original.sources] == [10, 999]
-    assert original.modules[0].tasks[0].sources == [10, 999]
-    assert original.modules[0].tasks[1].sources == [888]

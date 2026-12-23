@@ -93,11 +93,14 @@ class Settings(BaseSettings):
     mistral_api_key: SecretStr | None = None
     scaleway_api_key: SecretStr | None = None
     nebius_api_key: SecretStr | None = None
+    # Model to use
     llm_model: str = DEFAULT_FAST_PROFILE
-    active_prompt_version: str = "v3"
-    conversational_prompt_version: str = "v3"
     litellm_local_model_cost_map: bool = True
     llm_profiles_path: Path = Path(__file__).resolve().parent / "llm_profiles.yml"
+    # Prompt template versions
+    active_prompt_version: str = "v3"
+    conversational_prompt_version: str = "v3"
+    rag_estimation_prompt_version: str = "v2"
 
     # Embedding settings (RAG pipeline)
     embedding_model: str = DEFAULT_EMBEDDING_MODEL

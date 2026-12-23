@@ -3,36 +3,111 @@
 Post-generation checks for LLM-generated ``Estimate`` objects.
 
 Checks two things after the LLM returns an ``Estimate``:
-1. Citations: Every cited ``chunk_id`` actually exists in the retrieved chunks shown to the LLM.
-2. Coherence: The estimate's fields do not contradict each other (internal consistency).
+1. Citations (``verify_citations``): Audits every task line and top-level reference against
+   the retrieved chunk IDs shown to the LLM, returning a structured ``CitationReport`` without
+   stripping or hiding dangling citations.
+2. Coherence (``check_coherence``): Confirms that confidence level, totals, modules, and
+   grounded-task hour sums do not contradict each other.
 """
 
 # --- App modules ---
-from aie_estimator.schemas.rag_estimation import Estimate, WorkModule
-from aie_estimator.schemas.search import SearchResult
+from aie_estimator.schemas.rag_estimation import (
+    CitationReport,
+    Estimate,
+    LineCitation,
+    LineCitationStatus,
+)
 
 
-def validate_citations(estimate: Estimate, retrieved_chunks: list[SearchResult]) -> list[int]:
+def verify_citations(estimate: Estimate, retrieved_chunk_ids: set[int]) -> CitationReport:
     """
-    Return sorted cited ``chunk_id`` values that do not appear in ``retrieved_chunks``.
+    Audit all task-line and top-level citations in ``estimate`` against ``retrieved_chunk_ids``.
 
-    :param estimate: Generated ``Estimate`` containing top-level and per-task citations.
-    :param retrieved_chunks: Chunks actually supplied to the LLM in the assembled context.
+    Every task line is classified as ``"insufficient"`` when ``grounded`` is ``False``,
+    ``"dangling"`` when any cited ``chunk_id`` is missing from ``retrieved_chunk_ids``, or
+    ``"grounded"`` when every cited ``chunk_id`` exists in ``retrieved_chunk_ids``.
+    Top-level ``estimate.sources`` entries are audited into ``verified_citations`` and
+    ``dangling_citations`` as well so fabricated global citations cannot go unreported.
 
-    :return: Sorted list of fabricated ``chunk_id`` integers (empty when all citations are valid).
+    :param estimate: Generated ``Estimate`` containing module tasks and top-level sources.
+    :param retrieved_chunk_ids: Set of valid ``chunk_id`` integers supplied to the LLM.
+
+    :return: Structured ``CitationReport`` summarizing line statuses and cited chunk IDs.
     """
-    # Collect the identifiers of the chunks supplied to the LLM.
-    valid_ids: set[int] = {chunk.chunk_id for chunk in retrieved_chunks}
+    lines: list[LineCitation] = []
 
-    # Collect the chunk/source identifiers cited by modules
-    cited_ids: set[int] = {citation.chunk_id for citation in estimate.sources}
-    # Add the chunk/source identifiers cited by tasks in each module.
+    # Chunk IDs cited by the estimate that exist in the retrieved context.
+    verified_ids: set[int] = set()
+
+    # Chunk IDs cited by the estimate that were never retrieved.
+    dangling_ids: set[int] = set()
+
+    # Number of lines per state included in the final CitationReport.
+    grounded_lines: int = 0
+    dangling_lines: int = 0
+    insufficient_lines: int = 0
+
     for module in estimate.modules:
         for task in module.tasks:
-            cited_ids.update(task.sources)
+            # Ungrounded task lines cannot support any citation.
+            if not task.grounded:
+                insufficient_lines += 1
+                lines.append(
+                    LineCitation(
+                        module_name=module.name,
+                        task_name=task.name,
+                        status="insufficient",
+                        cited_chunk_ids=[],
+                        missing_chunk_ids=[],
+                    )
+                )
+                continue
 
-    # Set subtraction keeps citations absent from the retrieved chunks; sorted returns a list in ascending order.
-    return sorted(cited_ids - valid_ids)
+            # Deduplicate cited chunk IDs while preserving their first-seen order.
+            cited_ids = list(dict.fromkeys(ref.chunk_id for ref in task.sources))
+            cited_set = set(cited_ids)
+
+            # Chunk IDs cited on this line but not retrieved.
+            missing_set = cited_set - retrieved_chunk_ids
+            missing_ids = sorted(missing_set)
+
+            # Track citation status across the whole report.
+            verified_ids.update(cited_set & retrieved_chunk_ids)
+            dangling_ids.update(missing_set)
+
+            # A line is dangling if at least one cited chunk was not retrieved.
+            if missing_ids:
+                dangling_lines += 1
+                status: LineCitationStatus = "dangling"
+            else:
+                grounded_lines += 1
+                status = "grounded"
+
+            lines.append(
+                LineCitation(
+                    module_name=module.name,
+                    task_name=task.name,
+                    status=status,
+                    cited_chunk_ids=cited_ids,
+                    missing_chunk_ids=missing_ids,
+                )
+            )
+
+    # Audit top-level global references too, so dangling citations cannot hide
+    # outside task lines.
+    global_ids = {citation.chunk_id for citation in estimate.sources}
+    verified_ids.update(global_ids & retrieved_chunk_ids)
+    dangling_ids.update(global_ids - retrieved_chunk_ids)
+
+    return CitationReport(
+        total_lines=len(lines),
+        grounded_lines=grounded_lines,
+        dangling_lines=dangling_lines,
+        insufficient_lines=insufficient_lines,
+        verified_citations=sorted(verified_ids),
+        dangling_citations=sorted(dangling_ids),
+        lines=lines,
+    )
 
 
 def check_coherence(estimate: Estimate) -> bool:
@@ -43,10 +118,10 @@ def check_coherence(estimate: Estimate) -> bool:
     - When ``confidence == "insufficient"`` (not enough evidence to estimate): ``total_estimated_hours``
       and ``duration_weeks`` must be ``None``, ``modules`` and ``sources`` must be empty, and
       ``insufficient_context_explanation`` must be filled in.
-    - When ``confidence`` is ``"high"``, ``"medium"``, or ``"low"``: ``total_estimated_hours`` must be
-      ``> 0``, ``duration_weeks`` must be ``>= 1``, ``modules`` must have at least one entry,
-      ``insufficient_context_explanation`` must be ``None``, and ``total_estimated_hours`` must equal
-      the exact sum of all task hours.
+    - When ``confidence`` is ``"high"``, ``"medium"``, or ``"low"``: ``total_estimated_hours`` and
+      ``duration_weeks`` must be present (``>= 1`` enforced by the schema), ``modules`` must have at
+      least one entry, ``insufficient_context_explanation`` must be ``None``, and
+      ``total_estimated_hours`` must equal the exact sum of non-null grounded task hours (``> 0``).
 
     :param estimate: Generated ``Estimate`` to verify.
 
@@ -61,48 +136,18 @@ def check_coherence(estimate: Estimate) -> bool:
             and bool(estimate.insufficient_context_explanation and estimate.insufficient_context_explanation.strip())
         )
 
-    task_hours_sum = sum(task.estimated_hours for module in estimate.modules for task in module.tasks)
+    # TaskItem guarantees that estimated_hours is non-null if and only if grounded is True.
+    grounded_hours_sum = sum(
+        task.estimated_hours
+        for module in estimate.modules
+        for task in module.tasks
+        if task.estimated_hours is not None
+    )
     return (
         estimate.total_estimated_hours is not None
-        and estimate.total_estimated_hours > 0
+        and grounded_hours_sum > 0
         and estimate.duration_weeks is not None
-        and estimate.duration_weeks >= 1
         and bool(estimate.modules)
         and estimate.insufficient_context_explanation is None
-        and estimate.total_estimated_hours == task_hours_sum
+        and estimate.total_estimated_hours == grounded_hours_sum
     )
-
-
-def strip_fabricated_citations(estimate: Estimate, valid_ids: set[int]) -> tuple[Estimate, int]:
-    """
-    Return a new copy of ``estimate`` with any invented ``chunk_id`` values removed.
-
-    Lowers ``confidence`` to ``"low"`` without modifying the input ``Estimate``,
-    its ``WorkModule`` entries, or its ``TaskItem`` entries.
-
-    :param estimate: Coherent ``Estimate`` whose citations need cleaning.
-    :param valid_ids: Set of valid retrieved ``chunk_id`` integers.
-
-    :return: Tuple of ``(cleaned_estimate, stripped_count)``.
-    """
-    kept_sources = [citation for citation in estimate.sources if citation.chunk_id in valid_ids]
-    stripped_count = len(estimate.sources) - len(kept_sources)
-
-    # Rebuild modules and tasks via model_copy so the caller's original Estimate remains untouched.
-    updated_modules: list[WorkModule] = []
-    for module in estimate.modules:
-        updated_tasks = []
-        for task in module.tasks:
-            kept_task_sources = [chunk_id for chunk_id in task.sources if chunk_id in valid_ids]
-            stripped_count += len(task.sources) - len(kept_task_sources)
-            updated_tasks.append(task.model_copy(update={"sources": kept_task_sources}))
-        updated_modules.append(module.model_copy(update={"tasks": updated_tasks}))
-
-    sanitized = estimate.model_copy(
-        update={
-            "sources": kept_sources,
-            "modules": updated_modules,
-            "confidence": "low",
-        }
-    )
-    return sanitized, stripped_count

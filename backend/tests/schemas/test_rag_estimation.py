@@ -12,9 +12,12 @@ import pytest
 from aie_estimator.schemas.rag_estimation import (
     AssembleResult,
     Assumption,
+    CitationReport,
     Estimate,
     EstimateFromTranscriptRequest,
+    LineCitation,
     SourceCitation,
+    SourceReference,
     TaskItem,
     WorkModule,
 )
@@ -39,12 +42,37 @@ def _valid_estimate_payload() -> dict[str, Any]:
                         "name": "SSO Integration",
                         "description": "Configure OAuth2 client flow",
                         "estimated_hours": 40,
-                        "sources": [12],
+                        "grounded": True,
+                        "sources": [
+                            {
+                                "chunk_id": 12,
+                                "document_id": 3,
+                                "evidence": "OAuth2 client flow setup: 40 hours.",
+                            }
+                        ],
                     },
                     {
                         "name": "Role Guards",
                         "estimated_hours": 80,
-                        "sources": [12, 19],
+                        "grounded": True,
+                        "sources": [
+                            {
+                                "chunk_id": 12,
+                                "document_id": 3,
+                                "evidence": "OAuth2 token verification: 20h.",
+                            },
+                            {
+                                "chunk_id": 19,
+                                "document_id": 5,
+                                "evidence": "RBAC policy enforcement: 60h.",
+                            },
+                        ],
+                    },
+                    {
+                        "name": "Loyalty Engine",
+                        "estimated_hours": None,
+                        "grounded": False,
+                        "sources": [],
                     },
                 ],
             }
@@ -90,7 +118,17 @@ def test_estimate_valid_payload_and_whitespace_stripping() -> None:
     assert estimate.duration_weeks == 4
     assert estimate.modules[0].name == "Authentication"
     assert estimate.modules[0].tasks[0].estimated_hours == 40
-    assert estimate.modules[0].tasks[0].sources == [12]
+    assert estimate.modules[0].tasks[0].grounded is True
+    assert estimate.modules[0].tasks[0].sources == [
+        SourceReference(
+            chunk_id=12,
+            document_id=3,
+            evidence="OAuth2 client flow setup: 40 hours.",
+        )
+    ]
+    assert estimate.modules[0].tasks[2].grounded is False
+    assert estimate.modules[0].tasks[2].estimated_hours is None
+    assert estimate.modules[0].tasks[2].sources == []
     assert estimate.sources[0].chunk_id == 12
     assert estimate.assumptions[0].impact == "high"
     assert estimate.confidence == "medium"
@@ -160,10 +198,69 @@ def test_estimate_rejects_invalid_inputs(
         (SourceCitation, {"chunk_id": 1, "relevance": "invalid", "used_for": "Auth"}, r"Input should be"),
         (SourceCitation, {"chunk_id": 1, "relevance": "high", "used_for": ""}, r"at least 1 character"),
         (SourceCitation, {"chunk_id": 1, "relevance": "high", "used_for": "Auth", "extra": 1}, r"Extra inputs"),
+        (
+            SourceReference,
+            {"chunk_id": 0, "document_id": 1, "evidence": "OAuth2 40h"},
+            r"greater than or equal to 1",
+        ),
+        (
+            SourceReference,
+            {"chunk_id": 1, "document_id": 0, "evidence": "OAuth2 40h"},
+            r"greater than or equal to 1",
+        ),
+        (
+            SourceReference,
+            {"chunk_id": 1, "document_id": 1, "evidence": "   "},
+            r"at least 1 character",
+        ),
+        (
+            SourceReference,
+            {"chunk_id": 1, "document_id": 1, "evidence": "OAuth2 40h", "extra": 1},
+            r"Extra inputs",
+        ),
         (Assumption, {"description": "", "impact": "low", "rationale": "Missing"}, r"at least 1 character"),
         (Assumption, {"description": "Scope", "impact": "critical", "rationale": "Missing"}, r"Input should be"),
-        (TaskItem, {"name": "", "estimated_hours": 10}, r"at least 1 character"),
-        (TaskItem, {"name": "API", "estimated_hours": -1}, r"greater than or equal to 0"),
+        (TaskItem, {"name": "", "estimated_hours": None, "grounded": False}, r"at least 1 character"),
+        (
+            TaskItem,
+            {
+                "name": "API",
+                "estimated_hours": -1,
+                "grounded": True,
+                "sources": [{"chunk_id": 1, "document_id": 1, "evidence": "API"}],
+            },
+            r"greater than or equal to 0",
+        ),
+        (
+            TaskItem,
+            {"name": "API", "estimated_hours": 10, "grounded": True, "sources": []},
+            r"at least one SourceReference",
+        ),
+        (
+            TaskItem,
+            {
+                "name": "API",
+                "estimated_hours": None,
+                "grounded": True,
+                "sources": [{"chunk_id": 1, "document_id": 1, "evidence": "API"}],
+            },
+            r"non-null estimated_hours",
+        ),
+        (
+            TaskItem,
+            {"name": "Loyalty", "estimated_hours": 20, "grounded": False, "sources": []},
+            r"null estimated_hours",
+        ),
+        (
+            TaskItem,
+            {
+                "name": "Loyalty",
+                "estimated_hours": None,
+                "grounded": False,
+                "sources": [{"chunk_id": 1, "document_id": 1, "evidence": "Loyalty"}],
+            },
+            r"empty sources",
+        ),
         (WorkModule, {"name": "", "tasks": []}, r"at least 1 character"),
         (
             AssembleResult,
@@ -186,10 +283,18 @@ def test_estimate_rejects_invalid_inputs(
         "citation_invalid_relevance",
         "citation_empty_used_for",
         "citation_extra_field",
+        "source_ref_chunk_id_zero",
+        "source_ref_document_id_zero",
+        "source_ref_blank_evidence",
+        "source_ref_extra_field",
         "assumption_empty_description",
         "assumption_invalid_impact",
         "task_empty_name",
         "task_negative_hours",
+        "task_grounded_empty_sources",
+        "task_grounded_null_hours",
+        "task_ungrounded_with_hours",
+        "task_ungrounded_with_sources",
         "module_empty_name",
         "assemble_negative_dropped",
         "assemble_negative_tokens",
@@ -237,6 +342,52 @@ def test_assemble_result_preserves_kept_chunks_and_counts() -> None:
     assert result.kept_chunks == [chunk]
     assert result.dropped_count == 1
     assert result.token_count == 24
+
+
+def test_citation_report_and_line_citation_construction() -> None:
+    """
+    GIVEN valid grounded, dangling, and insufficient LineCitation records
+    WHEN CitationReport validates the summary and line entries
+    THEN counts, citation ID lists, and line statuses are preserved with strict extra rejection.
+    """
+    report = CitationReport(
+        total_lines=3,
+        grounded_lines=1,
+        dangling_lines=1,
+        insufficient_lines=1,
+        verified_citations=[12],
+        dangling_citations=[999],
+        lines=[
+            LineCitation(
+                module_name="Auth",
+                task_name="OAuth2 login",
+                status="grounded",
+                cited_chunk_ids=[12],
+                missing_chunk_ids=[],
+            ),
+            LineCitation(
+                module_name="Payments",
+                task_name="Stripe webhook",
+                status="dangling",
+                cited_chunk_ids=[12, 999],
+                missing_chunk_ids=[999],
+            ),
+            LineCitation(
+                module_name="Loyalty",
+                task_name="Points engine",
+                status="insufficient",
+                cited_chunk_ids=[],
+                missing_chunk_ids=[],
+            ),
+        ],
+    )
+    assert report.total_lines == 3
+    assert report.verified_citations == [12]
+    assert report.dangling_citations == [999]
+    assert report.lines[1].status == "dangling"
+
+    with pytest.raises(ValidationError, match=r"Extra inputs"):
+        CitationReport.model_validate({**report.model_dump(), "extra": 1})
 
 
 def test_estimate_from_transcript_request_defaults_and_whitespace_stripping() -> None:
