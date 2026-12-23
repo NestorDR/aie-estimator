@@ -19,7 +19,9 @@ from aie_estimator.generation.rag.retriever import SemanticRetriever
 from aie_estimator.schemas.query_reformulation import EstimationQuery, ReformulationResult
 from aie_estimator.schemas.rag_estimation import (
     Assumption,
+    CitationReport,
     Estimate,
+    RagEstimationResult,
     SourceCitation,
     SourceReference,
     TaskItem,
@@ -637,3 +639,108 @@ async def test_estimate_from_transcript_pins_historical_budget_when_reformulatio
         filters=None,
         document_types=["historical_budget"],
     )
+
+
+@pytest.mark.anyio
+async def test_estimate_from_transcript_with_details_returns_kept_chunks_and_citation_report() -> None:
+    """
+    GIVEN a full non-short-circuited estimation run
+    WHEN RagEstimator.estimate_from_transcript_with_details is awaited
+    THEN RagEstimationResult returns the validated Estimate, ordered kept_chunks, and CitationReport.
+    """
+    reformulator, retriever = _make_collaborators()
+    estimator = RagEstimator(reformulator, retriever)
+    expected = _valid_estimate()
+
+    with patch(_CALL_LLM_TARGET, new_callable=AsyncMock, return_value=_make_llm_response(expected)):
+        result = await estimator.estimate_from_transcript_with_details("Need OAuth2 and checkout.")
+
+    assert isinstance(result, RagEstimationResult)
+    assert result.estimate == expected
+    assert [chunk.chunk_id for chunk in result.kept_chunks] == [12, 19]
+    assert isinstance(result.citation_report, CitationReport)
+    assert result.citation_report.total_lines == 2
+    assert result.citation_report.grounded_lines == 2
+    assert result.citation_report.verified_citations == [12, 19]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("search_response", "max_input_context_tokens"),
+    [
+        (
+            SearchResponse(
+                query="OAuth2",
+                k=5,
+                mode="vector",
+                search_time_ms=10,
+                low_confidence=True,
+                results=[],
+            ),
+            4000,
+        ),
+        (
+            SearchResponse(
+                query="OAuth2",
+                k=5,
+                mode="vector",
+                search_time_ms=10,
+                low_confidence=False,
+                results=[_make_chunk(12, content=" ".join(["oversized"] * 60))],
+            ),
+            5,
+        ),
+    ],
+    ids=["low_confidence_short_circuit", "empty_context_short_circuit"],
+)
+async def test_estimate_from_transcript_with_details_short_circuits_with_empty_chunks_and_null_report(
+    search_response: SearchResponse,
+    max_input_context_tokens: int,
+) -> None:
+    """
+    GIVEN retrieval returning low_confidence=True or chunks overflowing the context token budget
+    WHEN RagEstimator.estimate_from_transcript_with_details is awaited
+    THEN RagEstimationResult contains an insufficient Estimate, kept_chunks=[], and citation_report=None.
+
+    :param search_response: Mocked SearchResponse triggering short-circuiting.
+    :param max_input_context_tokens: Input context token limit.
+    """
+    reformulator, retriever = _make_collaborators(search_response=search_response)
+    estimator = RagEstimator(reformulator, retriever, max_input_context_tokens=max_input_context_tokens)
+
+    with patch(_CALL_LLM_TARGET, new_callable=AsyncMock) as mock_call_llm:
+        result = await estimator.estimate_from_transcript_with_details("Need custom architecture.")
+
+    mock_call_llm.assert_not_called()
+    assert result.estimate.confidence == "insufficient"
+    assert result.kept_chunks == []
+    assert result.citation_report is None
+
+
+@pytest.mark.anyio
+async def test_estimate_from_transcript_with_details_idempotency_hit_returns_empty_chunks_and_null_report() -> None:
+    """
+    GIVEN a cached estimate stored under an idempotency_key
+    WHEN RagEstimator.estimate_from_transcript_with_details is awaited on replay
+    THEN it returns the cached Estimate with kept_chunks=[] and citation_report=None.
+    """
+    reformulator, retriever = _make_collaborators()
+    store = IdempotencyStore(redis_client=None, ttl_seconds=60)
+    estimator = RagEstimator(reformulator, retriever, idempotency_store=store)
+    expected = _valid_estimate()
+
+    with patch(_CALL_LLM_TARGET, new_callable=AsyncMock, return_value=_make_llm_response(expected)):
+        first = await estimator.estimate_from_transcript_with_details(
+            "Need OAuth2 loyalty portal.",
+            idempotency_key="idem-details-1",
+        )
+        replay = await estimator.estimate_from_transcript_with_details(
+            "Need OAuth2 loyalty portal.",
+            idempotency_key="idem-details-1",
+        )
+
+    assert first.citation_report is not None
+    assert len(first.kept_chunks) == 2
+    assert replay.estimate == expected
+    assert replay.kept_chunks == []
+    assert replay.citation_report is None

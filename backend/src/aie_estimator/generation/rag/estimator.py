@@ -30,7 +30,7 @@ from aie_estimator.generation.rag.validation import (
     verify_citations,
 )
 from aie_estimator.schemas.query_reformulation import EstimationQuery
-from aie_estimator.schemas.rag_estimation import CitationReport, Estimate
+from aie_estimator.schemas.rag_estimation import CitationReport, Estimate, RagEstimationResult
 from aie_estimator.schemas.search import DEFAULT_SEARCH_K, SearchMode
 from aie_estimator.settings import (
     DEFAULT_RAG_INPUT_CONTEXT_MAX_TOKENS,
@@ -290,23 +290,26 @@ class RagEstimator:
         if key and self._idempotency_store is not None and transcript_hash is not None:
             await self._idempotency_store.set(key, transcript_hash, estimate)
 
-    async def estimate_from_transcript(
+    async def estimate_from_transcript_with_details(
         self,
         transcript: str,
         *,
         k: int = DEFAULT_SEARCH_K,
         mode: SearchMode = "vector",
         idempotency_key: str | None = None,
-    ) -> Estimate:
+    ) -> RagEstimationResult:
         """
-        Build a citation-checked, hours-based ``Estimate`` from a raw client transcript.
+        Build a citation-checked ``Estimate`` along with the kept chunks and ``CitationReport``.
+
+        Returns empty ``kept_chunks`` and ``citation_report=None`` when an idempotency cache hit,
+        low-confidence retrieval, or empty assembled context skips LLM generation.
 
         :param transcript: Raw client meeting transcript text.
         :param k: Maximum number of chunks requested from retrieval.
         :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
         :param idempotency_key: Optional caller key for retry-safe response caching.
 
-        :return: Grounded and checked ``Estimate`` instance.
+        :return: ``RagEstimationResult`` holding the estimate, kept chunks, and citation report.
         :raises ValueError: If ``transcript`` is blank or retrieval queries are invalid.
         :raises IdempotencyConflictError: If ``idempotency_key`` was already cached for a different transcript.
         :raises RagGenerationError: If the LLM call fails or fields still contradict each other (internal consistency / coherence) after retry.
@@ -327,7 +330,7 @@ class RagEstimator:
                     key_prefix=normalized_key[:12],
                     confidence=cached_estimate.confidence,
                 )
-                return cached_estimate
+                return RagEstimationResult(estimate=cached_estimate, kept_chunks=[], citation_report=None)
 
         with log_stage("reformulation", request_id, mode=mode, k=k):
             reformulation = await self._reformulator.reformulate(transcript)
@@ -364,7 +367,7 @@ class RagEstimator:
                 transcript_hash=transcript_hash,
                 estimate=insufficient,
             )
-            return insufficient
+            return RagEstimationResult(estimate=insufficient, kept_chunks=[], citation_report=None)
 
         with log_stage("context_assembly", request_id, candidate_count=len(retrieval.results)):
             assembled = build_context_block(
@@ -390,7 +393,7 @@ class RagEstimator:
                 transcript_hash=transcript_hash,
                 estimate=insufficient,
             )
-            return insufficient
+            return RagEstimationResult(estimate=insufficient, kept_chunks=[], citation_report=None)
 
         with log_stage(
             "generation",
@@ -436,4 +439,37 @@ class RagEstimator:
             transcript_hash=transcript_hash,
             estimate=estimate,
         )
-        return estimate
+        return RagEstimationResult(
+            estimate=estimate,
+            kept_chunks=assembled.kept_chunks,
+            citation_report=citation_report,
+        )
+
+    async def estimate_from_transcript(
+        self,
+        transcript: str,
+        *,
+        k: int = DEFAULT_SEARCH_K,
+        mode: SearchMode = "vector",
+        idempotency_key: str | None = None,
+    ) -> Estimate:
+        """
+        Build a citation-checked, hours-based ``Estimate`` from a raw client transcript.
+
+        :param transcript: Raw client meeting transcript text.
+        :param k: Maximum number of chunks requested from retrieval.
+        :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
+        :param idempotency_key: Optional caller key for retry-safe response caching.
+
+        :return: Grounded and checked ``Estimate`` instance.
+        :raises ValueError: If ``transcript`` is blank or retrieval queries are invalid.
+        :raises IdempotencyConflictError: If ``idempotency_key`` was already cached for a different transcript.
+        :raises RagGenerationError: If the LLM call fails or fields still contradict each other (internal consistency / coherence) after retry.
+        """
+        result = await self.estimate_from_transcript_with_details(
+            transcript,
+            k=k,
+            mode=mode,
+            idempotency_key=idempotency_key,
+        )
+        return result.estimate

@@ -1,0 +1,71 @@
+[
+  {
+    "id": "Q1",
+    "sector": "finance",
+    "query": "Mobile banking application with OAuth 2.0 authentication, PSD2 open banking compliance, and a transaction ledger.",
+    "relevant_budget_ids": [
+      "BUD-2024-001",
+      "TASK-2024-0003",
+      "TASK-2024-0038",
+      "TASK-2024-0059"
+    ],
+    "ground_truth": "The OAuth 2.0 authentication backend implements authorization code and refresh token flows with JWT-based session management, multi-tenant token isolation, and per-client rate limiting for 120 hours. PSD2 open banking connectors provide account information and payment initiation endpoints compliant with PSD2 and Berlin Group, including strong customer authentication (SCA) and consent management, for 160 hours. The transaction ledger service delivers a double-entry transaction ledger with idempotent writes, daily reconciliation jobs, and an audit trail of every balance change for 140 hours. Push and email notifications add event-driven transaction alerts and security events via APNs, FCM, and transactional email for 60 hours."
+  },
+  {
+    "id": "Q2",
+    "sector": "ecommerce",
+    "query": "Headless e-commerce storefront with a product catalog, shopping cart checkout, and personalized product recommendations.",
+    "relevant_budget_ids": [
+      "BUD-2024-005",
+      "BUD-2024-007",
+      "BUD-2024-017",
+      "TASK-2024-0009",
+      "TASK-2024-0012",
+      "TASK-2025-0017",
+      "TASK-2025-0025",
+      "TASK-2025-0043",
+      "TASK-2024-0060"
+    ],
+    "ground_truth": "The product catalog API provides a GraphQL catalog with faceted search, inventory availability, and multi-currency pricing backed by Elasticsearch for 150 hours. The cart and checkout service delivers a stateless cart with a promotion engine, tax calculation, and checkout orchestration integrated with the payment provider for 140 hours. The personalized recommendations engine serves collaborative-filtering recommendations from a feature store through a low-latency API for product and cart pages for 110 hours. The storefront PWA consumes the headless APIs with server-side rendering for SEO for 60 hours."
+  },
+  {
+    "id": "Q3",
+    "sector": "healthcare",
+    "query": "Telemedicine platform for patient appointment scheduling and video consultations with HL7 FHIR integration and clinical records.",
+    "relevant_budget_ids": [
+      "BUD-2024-009",
+      "BUD-2024-010",
+      "TASK-2025-0011",
+      "TASK-2024-0028",
+      "TASK-2025-0053"
+    ],
+    "ground_truth": "The FHIR integration layer implements HL7 FHIR R4 integration mapping internal patient and encounter records to the hospital EHR, including terminology mapping and audit logging, for 190 hours. The appointment scheduling engine manages clinician availability, resource booking, reminders, and a waitlist for cancellations for 150 hours. Telemedicine video sessions provide WebRTC-based video consultations with a waiting room, in-call notes, and secure recording consent handling for 160 hours. The consent and audit module adds GDPR-aligned consent capture and an immutable access audit trail for protected health information for 60 hours."
+  },
+  {
+    "id": "Q4",
+    "sector": "industrial",
+    "query": "Industrial IoT platform ingesting sensor telemetry for predictive maintenance and SCADA equipment monitoring in a factory.",
+    "relevant_budget_ids": [
+      "BUD-2024-013",
+      "BUD-2024-015",
+      "TASK-2024-0016",
+      "TASK-2024-0023",
+      "TASK-2025-0042"
+    ],
+    "ground_truth": "Sensor telemetry ingestion handles MQTT-based ingestion of machine sensor telemetry into a time-series store with edge buffering and out-of-order handling for 170 hours. Predictive maintenance models provide anomaly detection and remaining-useful-life models that flag machines at risk of failure and schedule maintenance windows for 200 hours. SCADA dashboard integration delivers read-only integration with the plant SCADA system to overlay predictive alerts on existing operator dashboards for 130 hours."
+  },
+  {
+    "id": "Q5",
+    "sector": "finance",
+    "query": "Real-time payments gateway with fraud detection, settlement reconciliation, and a transaction ledger.",
+    "relevant_budget_ids": [
+      "BUD-2024-001",
+      "TASK-2024-0003",
+      "TASK-2024-0038",
+      "TASK-2025-0041",
+      "TASK-2024-0054",
+      "TASK-2024-0059"
+    ],
+    "ground_truth": "The payment gateway core implements a high-throughput payment authorization and capture service with idempotency keys, retry semantics, and pluggable acquirer adapters for 220 hours. Real-time fraud detection performs streaming fraud scoring on the authorization path using velocity rules and a gradient-boosted model served with sub-50ms latency for 200 hours. Settlement reconciliation handles daily settlement file ingestion and three-way reconciliation between gateway, acquirer, and ledger with exception queues for 120 hours. The transaction ledger service provides a double-entry transaction ledger with idempotent writes, daily reconciliation jobs, and an audit trail for 140 hours."
+  }
+]

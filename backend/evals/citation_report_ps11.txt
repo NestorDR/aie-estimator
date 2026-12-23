@@ -1,0 +1,10 @@
+=== Citation Verification ===
+confidence=high total_estimated_hours=280
+lines: total=2 grounded=2 dangling=0 insufficient=0
+verified_citations=[5784, 5785]
+dangling_citations=[]
+
+MODULE             TASK                       STATUS        CITED        MISSING
+----------------------------------------------------------------------------------
+Authentication & Access OAuth 2.0 authentication backend grounded      [5784]       []
+PSD2 Open Banking  PSD2 open banking connectors grounded      [5785]       []

@@ -1,12 +1,11 @@
 # scripts/verify_citations_s11.py
 """
-Reproducible proof CLI for line-level RAG citation verification (``verify_citations``).
+Live citation verification CLI for grounded RAG estimates.
 
-Runs an offline controlled proof by default—evaluating an ``Estimate`` with two
-grounded lines, one ``grounded=False`` abstention line, and one intentionally planted
-dangling citation (``chunk_id=999``)—to verify detection and print a formatted
-``CitationReport`` table without requiring database or LLM access. Pass ``--live`` to
-execute ``RagEstimator`` end-to-end against the configured database and LLM.
+Executes ``RagEstimator.estimate_from_transcript_with_details`` end-to-end against
+the configured PostgreSQL ``pgvector`` corpus and LLM, prints the resulting
+``CitationReport`` (or insufficient-context summary), and optionally persists the
+UTF-8 report to ``--output``.
 """
 
 # --- Python Standard Library ---
@@ -16,118 +15,35 @@ from pathlib import Path
 import sys
 from typing import Final
 
+# --- Third Party Libraries ---
+from openai import AsyncOpenAI
+
 # --- App modules ---
-from aie_estimator.generation.rag.validation import verify_citations
-from aie_estimator.schemas.rag_estimation import (
-    Assumption,
-    CitationReport,
-    Estimate,
-    SourceCitation,
-    SourceReference,
-    TaskItem,
-    WorkModule,
-)
+from aie_estimator.foundation.persistence.database import close_pool, open_pool
+from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
+from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
+from aie_estimator.generation.rag.estimator import RagEstimator
+from aie_estimator.generation.rag.query_reformulator import QueryReformulator
+from aie_estimator.generation.rag.reranker import CrossEncoderReranker
+from aie_estimator.generation.rag.retriever import SemanticRetriever
+from aie_estimator.schemas.rag_estimation import CitationReport, Estimate
 from aie_estimator.settings import get_settings
 
 _BACKEND_DIR: Final[Path] = Path(__file__).resolve().parent.parent
 _DEFAULT_TRANSCRIPT: Final[Path] = _BACKEND_DIR.parent / "examples" / "transcripts" / "01_clear.txt"
-_PLANTED_DANGLING_CHUNK_ID: Final[int] = 999
 
 
-def _build_controlled_estimate() -> tuple[Estimate, set[int]]:
-    """
-    Build a deterministic ``Estimate`` containing grounded, abstained, and dangling lines.
-
-    :return: Tuple of ``(controlled_estimate, retrieved_chunk_ids)``.
-    """
-    estimate = Estimate(
-        total_estimated_hours=80,
-        duration_weeks=3,
-        modules=[
-            WorkModule(
-                name="Core Platform",
-                tasks=[
-                    TaskItem(
-                        name="OAuth2 SSO setup",
-                        estimated_hours=40,
-                        grounded=True,
-                        sources=[
-                            SourceReference(
-                                chunk_id=12,
-                                document_id=3,
-                                evidence="OAuth2 SSO setup baseline: 40h",
-                            )
-                        ],
-                    ),
-                    TaskItem(
-                        name="PostgreSQL audit log",
-                        estimated_hours=24,
-                        grounded=True,
-                        sources=[
-                            SourceReference(
-                                chunk_id=19,
-                                document_id=5,
-                                evidence="Audit log table and events: 24h",
-                            )
-                        ],
-                    ),
-                    TaskItem(
-                        name="Stripe webhook sync",
-                        estimated_hours=16,
-                        grounded=True,
-                        sources=[
-                            SourceReference(
-                                chunk_id=_PLANTED_DANGLING_CHUNK_ID,
-                                document_id=9,
-                                evidence="Fabricated Stripe webhook estimate: 16h",
-                            )
-                        ],
-                    ),
-                ],
-            ),
-            WorkModule(
-                name="Loyalty",
-                tasks=[
-                    TaskItem(
-                        name="Loyalty points engine",
-                        estimated_hours=None,
-                        grounded=False,
-                        sources=[],
-                    )
-                ],
-            ),
-        ],
-        sources=[
-            SourceCitation(chunk_id=12, relevance="high", used_for="OAuth2 baseline"),
-            SourceCitation(chunk_id=19, relevance="medium", used_for="Audit logging"),
-            SourceCitation(chunk_id=_PLANTED_DANGLING_CHUNK_ID, relevance="low", used_for="Planted dangling reference"),
-        ],
-        assumptions=[
-            Assumption(
-                description="Loyalty points engine excluded from historical estimates.",
-                impact="high",
-                rationale="No loyalty budget chunk matched retrieval.",
-            )
-        ],
-        confidence="low",
-        reasoning="Controlled proof combining grounded, abstained, and planted dangling citations.",
-        insufficient_context_explanation=None,
-    )
-    return estimate, {12, 19}
-
-
-def _format_report(mode_label: str, estimate: Estimate, report: CitationReport) -> str:
+def _format_report(estimate: Estimate, report: CitationReport) -> str:
     """
     Format a ``CitationReport`` summary and per-line audit table for terminal inspection.
 
-    :param mode_label: Execution mode header (``"OFFLINE"`` or ``"LIVE"``).
     :param estimate: Audited ``Estimate`` instance.
-    :param report: Resulting ``CitationReport`` from ``verify_citations``.
+    :param report: Resulting ``CitationReport`` from ``RagEstimator``.
 
     :return: Multi-line human-readable report string.
     """
     lines = [
-        f"=== Citation Verification ({mode_label}) ===",
+        "=== Citation Verification ===",
         f"confidence={estimate.confidence} total_estimated_hours={estimate.total_estimated_hours}",
         (
             f"lines: total={report.total_lines} grounded={report.grounded_lines} "
@@ -147,96 +63,37 @@ def _format_report(mode_label: str, estimate: Estimate, report: CitationReport) 
     return "\n".join(lines)
 
 
-def _run_offline() -> int:
+def _format_insufficient_report(estimate: Estimate) -> str:
     """
-    Execute the default offline controlled proof and assert dangling citation detection.
+    Format a concise summary when estimation short-circuits without a ``CitationReport``.
 
-    :return: Exit code ``0`` when the controlled report matches expected counts, ``1`` otherwise.
+    :param estimate: Insufficient-context ``Estimate`` returned by the pipeline.
+
+    :return: Multi-line human-readable summary string.
     """
-    estimate, retrieved_ids = _build_controlled_estimate()
-    report = verify_citations(estimate, retrieved_ids)
-    print(_format_report("OFFLINE", estimate, report))
-
-    if (
-        report.total_lines != 4
-        or report.grounded_lines != 2
-        or report.dangling_lines != 1
-        or report.insufficient_lines != 1
-        or report.verified_citations != [12, 19]
-        or report.dangling_citations != [_PLANTED_DANGLING_CHUNK_ID]
-    ):
-        print("Error: controlled citation verification counts did not match expected values.", file=sys.stderr)
-        return 1
-    return 0
+    reason = estimate.insufficient_context_explanation or estimate.reasoning
+    return "\n".join(
+        [
+            "=== Citation Verification ===",
+            f"confidence={estimate.confidence} total_estimated_hours={estimate.total_estimated_hours}",
+            "citation_report=None (LLM generation skipped; no citations to audit)",
+            f"reason={reason}",
+        ]
+    )
 
 
-async def _run_live(transcript: str) -> int:
+async def _run_live(transcript: str) -> tuple[int, str]:
     """
-    Execute ``RagEstimator`` against the configured database and LLM and print its ``CitationReport``.
+    Execute ``RagEstimator.estimate_from_transcript_with_details`` and format its ``CitationReport``.
 
     :param transcript: Raw client transcript text to estimate.
 
-    :return: Exit code ``0`` on success, ``1`` on missing configuration or execution failure.
+    :return: Tuple of ``(exit_code, formatted_report)``.
     """
-    # Initialize Settings before importing LiteLLM-backed modules so LITELLM_LOCAL_MODEL_COST_MAP is configured.
     settings = get_settings()
     if settings.openai_api_key is None or not settings.openai_api_key.get_secret_value().strip():
-        print("Error: OPENAI_API_KEY is required for --live mode.", file=sys.stderr)
-        return 1
-
-    from openai import AsyncOpenAI
-
-    from aie_estimator.foundation.persistence.database import close_pool, open_pool
-    from aie_estimator.foundation.persistence.repositories.vector_store import VectorStoreRepository
-    from aie_estimator.generation.rag.context_assembler import build_context_block
-    from aie_estimator.generation.rag.embedding.embedder import OpenAIEmbedder
-    from aie_estimator.generation.rag.estimator import RagEstimator
-    from aie_estimator.generation.rag.query_reformulator import QueryReformulator
-    from aie_estimator.generation.rag.reranker import CrossEncoderReranker
-    from aie_estimator.generation.rag.retriever import SemanticRetriever
-    from aie_estimator.schemas.search import (
-        DEFAULT_SEARCH_K,
-        SearchFilters,
-        SearchMode,
-        SearchResponse,
-        SearchResult,
-    )
-
-    class _RecordingRetriever(SemanticRetriever):
-        """Retains the latest retrieved results for post-run ``CitationReport`` auditing."""
-
-        last_results: tuple[SearchResult, ...] = ()
-
-        async def search_by_queries(
-            self,
-            queries: list[str],
-            *,
-            k: int = DEFAULT_SEARCH_K,
-            mode: SearchMode = "vector",
-            filters: SearchFilters | None = None,
-            document_types: list[str] | None = None,
-        ) -> SearchResponse:
-            """
-            Execute multi-query search and keep the returned results for citation verification.
-
-            :param queries: Sub-queries passed to ``SemanticRetriever.search_by_queries``.
-            :param k: Maximum chunks requested per search.
-            :param mode: Retrieval strategy (``"vector"`` or ``"hybrid"``).
-            :param filters: Optional metadata filters.
-            :param document_types: Optional document type restrictions.
-
-            :return: ``SearchResponse`` returned by ``SemanticRetriever``.
-            """
-            response = await super().search_by_queries(
-                queries,
-                k=k,
-                mode=mode,
-                filters=filters,
-                document_types=document_types,
-            )
-            # Store as an immutable tuple to avoid sharing a mutable class-level list across instances.
-            self.last_results = tuple(response.results)
-            return response
+        print("Error: OPENAI_API_KEY is required to run citation verification.", file=sys.stderr)
+        return 1, ""
 
     pool = await open_pool(settings)
     try:
@@ -244,13 +101,10 @@ async def _run_live(transcript: str) -> int:
             api_key=settings.openai_api_key.get_secret_value(),
             max_retries=0,
         ) as openai_client:
-            repository = VectorStoreRepository(pool)
-            embedder = OpenAIEmbedder(client=openai_client)
-            reranker = CrossEncoderReranker(model_name=settings.reranker_model)
-            retriever = _RecordingRetriever(
-                repository=repository,
-                embedder=embedder,
-                reranker=reranker,
+            retriever = SemanticRetriever(
+                repository=VectorStoreRepository(pool),
+                embedder=OpenAIEmbedder(client=openai_client),
+                reranker=CrossEncoderReranker(model_name=settings.reranker_model),
                 reranker_enabled=settings.reranker_enabled,
                 recall_top_k=settings.retrieval_recall_top_k,
                 rrf_k=settings.retrieval_rrf_k,
@@ -273,30 +127,18 @@ async def _run_live(transcript: str) -> int:
                 max_input_context_tokens=settings.rag_input_context_max_tokens,
                 use_u_pattern=settings.rag_context_use_u_pattern,
             )
-            estimate = await estimator.estimate_from_transcript(transcript)
+            result = await estimator.estimate_from_transcript_with_details(transcript)
     finally:
         await close_pool(pool)
 
-    kept_ids = (
-        {
-            chunk.chunk_id
-            for chunk in build_context_block(
-                list(retriever.last_results),
-                max_input_context_tokens=estimator.max_input_context_tokens,
-                use_u_pattern=estimator.use_u_pattern,
-            ).kept_chunks
-        }
-        if retriever.last_results
-        else set()
-    )
-    report = verify_citations(estimate, kept_ids)
-    print(_format_report("LIVE", estimate, report))
-    return 0
+    if result.citation_report is None:
+        return 0, _format_insufficient_report(result.estimate)
+    return 0, _format_report(result.estimate, result.citation_report)
 
 
 def main(argv: list[str] | None = None) -> int:
     """
-    CLI entrypoint for offline controlled or live ``verify_citations`` verification.
+    CLI entrypoint for live ``RagEstimator`` line-level citation verification.
 
     :param argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
 
@@ -307,31 +149,38 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python scripts/verify_citations_s11.py",
-        description="Verify line-level RAG citations offline (default) or against the live DB/LLM (--live).",
-    )
-    parser.add_argument(
-        "--live",
-        action="store_true",
-        help="Run RagEstimator against the configured database and LLM instead of the offline proof.",
+        description="Run RagEstimator against the configured database and LLM and audit line-level citations.",
     )
     parser.add_argument(
         "--transcript",
         type=Path,
         default=_DEFAULT_TRANSCRIPT,
-        help=f"Transcript file used with --live (default: {_DEFAULT_TRANSCRIPT}).",
+        help=f"Transcript file to estimate (default: {_DEFAULT_TRANSCRIPT}).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional UTF-8 file path to save the citation verification report.",
     )
     args = parser.parse_args(argv)
 
-    if args.live:
-        if not args.transcript.is_file():
-            print(f"Error: transcript file not found: {args.transcript}", file=sys.stderr)
-            return 1
-        transcript = args.transcript.read_text(encoding="utf-8")
-        # psycopg async pools cannot run on Windows' default ProactorEventLoop.
-        if sys.platform == "win32":
-            return asyncio.run(_run_live(transcript), loop_factory=asyncio.SelectorEventLoop)
-        return asyncio.run(_run_live(transcript))
-    return _run_offline()
+    if not args.transcript.is_file():
+        print(f"Error: transcript file not found: {args.transcript}", file=sys.stderr)
+        return 1
+
+    transcript = args.transcript.read_text(encoding="utf-8")
+    # psycopg async pools cannot run on Windows' default ProactorEventLoop.
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    exit_code, report_text = asyncio.run(_run_live(transcript), loop_factory=loop_factory)
+
+    if report_text:
+        rendered = f"{report_text.rstrip('\n')}\n"
+        if args.output is not None and exit_code == 0:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+        print(rendered, end="")
+    return exit_code
 
 
 if __name__ == "__main__":  # pragma: no cover

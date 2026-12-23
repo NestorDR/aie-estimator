@@ -58,6 +58,12 @@ auto\eval_reranking_s10.cmd --runs 3 --k 5
 
 # Idempotently seed multi-family RAG samples (transcripts, technical docs, task_corpus budgets)
 uv run python scripts/ingest_multi_index_s10.py
+
+# Run live line-level citation verification on a transcript (optional --output saves the report)
+uv run python scripts/verify_citations_s11.py --output evals/citation_report_ps11.txt
+
+# Run the 4-metric RAGAS generation baseline on golden_generation_ps11.json
+uv run python scripts/eval_ragas_ps11.py
 ```
 
 ## Code Quality & Tests

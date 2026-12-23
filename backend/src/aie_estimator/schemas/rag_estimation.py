@@ -233,6 +233,22 @@ class AssembleResult(BaseModel):
     )
 
 
+class RagEstimationResult(BaseModel):
+    """Detailed RAG estimation outcome pairing the validated ``Estimate`` with its kept chunks and citation audit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    estimate: Estimate = Field(description="Validated hours-based effort estimate returned by the pipeline.")
+    kept_chunks: list[SearchResult] = Field(
+        default_factory=list,
+        description="Ordered historical chunks passed to the LLM, or empty when short-circuited or cached.",
+    )
+    citation_report: CitationReport | None = Field(
+        default=None,
+        description="Post-generation line-level citation report, or null when LLM generation was skipped or cached.",
+    )
+
+
 class EstimateFromTranscriptRequest(BaseModel):
     """Request payload for generating a grounded effort estimate from a client transcript."""
 

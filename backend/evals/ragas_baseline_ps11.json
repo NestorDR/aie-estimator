@@ -1,0 +1,483 @@
+{
+  "judge_model": "reasoner-fast",
+  "embedding_model": "text-embedding-3-small",
+  "golden_path": "C:/Development/Repos/ai-engineering/aie-estimator/backend/data/samples/golden_generation_ps11.json",
+  "query_count": 5,
+  "averages": {
+    "faithfulness": 0.6153,
+    "answer_relevancy": 0.3488,
+    "context_precision": 0.8145,
+    "context_recall": 0.5333
+  },
+  "table_markdown": "| Query | Faithfulness | Answer Relevancy | Context Precision | Context Recall |\n| :--- | ---: | ---: | ---: | ---: |\n| Q1 | 0.7895 | 0.5743 | 0.8667 | 0.5000 |\n| Q2 | 0.6429 | 0.1958 | 0.7000 | 0.5000 |\n| Q3 | 0.5000 | 0.3113 | 0.8056 | 0.5000 |\n| Q4 | 0.7692 | 0.4633 | 0.7000 | 0.6667 |\n| Q5 | 0.3750 | 0.1992 | 1.0000 | 0.5000 |\n| **Average** | **0.6153** | **0.3488** | **0.8145** | **0.5333** |",
+  "citation_summary_markdown": "| Query | Confidence | Hours | Contexts | Grounded | Dangling | Insufficient | Verified IDs | Cited Budgets | Dangling IDs |\n| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- | :--- |\n| Q1 | medium | 331h | 5 | 3 | 0 | 0 | 5751, 5785, 5786 | TASK-2024-0059, BUD-2024-001 | none |\n| Q2 | medium | 290h | 5 | 3 | 0 | 1 | 5374, 5800, 5801 | TASK-2025-0043, BUD-2024-005 | none |\n| Q3 | medium | 224h | 5 | 3 | 0 | 1 | 4501, 5592, 5814 | TASK-2025-0011, TASK-2025-0053, BUD-2024-009 | none |\n| Q4 | high | 348h | 5 | 3 | 0 | 0 | 4628, 5826, 5828 | TASK-2024-0016, BUD-2024-013 | none |\n| Q5 | medium | 260h | 5 | 2 | 0 | 2 | 5786, 5794 | BUD-2024-001, BUD-2024-003 | none |",
+  "per_query": [
+    {
+      "id": "Q1",
+      "sector": "finance",
+      "query": "Mobile banking application with OAuth 2.0 authentication, PSD2 open banking compliance, and a transaction ledger.",
+      "relevant_budget_ids": [
+        "BUD-2024-001",
+        "TASK-2024-0003",
+        "TASK-2024-0038",
+        "TASK-2024-0059"
+      ],
+      "retrieved_budget_ids": [
+        "BUD-2024-001",
+        "TASK-2024-0059",
+        "TASK-2024-0038",
+        "TASK-2024-0003"
+      ],
+      "cited_budget_ids": [
+        "TASK-2024-0059",
+        "BUD-2024-001"
+      ],
+      "chunk_budgets": {
+        "5786": "BUD-2024-001",
+        "5751": "TASK-2024-0059",
+        "5252": "TASK-2024-0038",
+        "4328": "TASK-2024-0003",
+        "5785": "BUD-2024-001"
+      },
+      "ground_truth": "The OAuth 2.0 authentication backend implements authorization code and refresh token flows with JWT-based session management, multi-tenant token isolation, and per-client rate limiting for 120 hours. PSD2 open banking connectors provide account information and payment initiation endpoints compliant with PSD2 and Berlin Group, including strong customer authentication (SCA) and consent management, for 160 hours. The transaction ledger service delivers a double-entry transaction ledger with idempotent writes, daily reconciliation jobs, and an audit trail of every balance change for 140 hours. Push and email notifications add event-driven transaction alerts and security events via APNs, FCM, and transactional email for 60 hours.",
+      "answer": "Total estimated hours: 331h\nDuration: 1 weeks\nModule: Authentication\n  - OAuth 2.0 authentication: 31h\nModule: PSD2 Open Banking\n  - PSD2 open banking connectors: 160h\nModule: Transaction Ledger\n  - Transaction ledger service: 140h\nAssumptions:\n  - The estimate covers the listed authentication, PSD2 open banking, and ledger capabilities; mobile-client screens and user experience are not included. (The historical ledger reference describes a mobile banking API, and the retrieved evidence does not estimate mobile application client or UX work.)\n  - The one-week duration is a placeholder minimum; delivery schedule cannot be derived reliably from the available component-hour references. (The historical sources provide component effort but no staffing, throughput, or calendar-duration information.)\nReasoning: The three requested capabilities map directly to finance-sector historical components: OAuth2/OIDC login (31 hours), PSD2 open banking connectors (160 hours), and a transaction ledger service (140 hours). Their grounded hours sum to 331. Confidence is medium because the evidence estimates API/service components and does not establish mobile-client scope, overall scale, or a reliable calendar schedule.",
+      "contexts_count": 5,
+      "confidence": "medium",
+      "total_estimated_hours": 331,
+      "duration_weeks": 1,
+      "citation_report": {
+        "total_lines": 3,
+        "grounded_lines": 3,
+        "dangling_lines": 0,
+        "insufficient_lines": 0,
+        "verified_citations": [
+          5751,
+          5785,
+          5786
+        ],
+        "dangling_citations": [],
+        "lines": [
+          {
+            "module_name": "Authentication",
+            "task_name": "OAuth 2.0 authentication",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5751
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "TASK-2024-0059"
+            ]
+          },
+          {
+            "module_name": "PSD2 Open Banking",
+            "task_name": "PSD2 open banking connectors",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5785
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-001"
+            ]
+          },
+          {
+            "module_name": "Transaction Ledger",
+            "task_name": "Transaction ledger service",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5786
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-001"
+            ]
+          }
+        ]
+      },
+      "faithfulness": 0.7895,
+      "answer_relevancy": 0.5743,
+      "context_precision": 0.8667,
+      "context_recall": 0.5
+    },
+    {
+      "id": "Q2",
+      "sector": "ecommerce",
+      "query": "Headless e-commerce storefront with a product catalog, shopping cart checkout, and personalized product recommendations.",
+      "relevant_budget_ids": [
+        "BUD-2024-005",
+        "BUD-2024-007",
+        "BUD-2024-017",
+        "TASK-2024-0009",
+        "TASK-2024-0012",
+        "TASK-2025-0017",
+        "TASK-2025-0025",
+        "TASK-2025-0043",
+        "TASK-2024-0060"
+      ],
+      "retrieved_budget_ids": [
+        "BUD-2024-005",
+        "TASK-2025-0017",
+        "TASK-2025-0025",
+        "TASK-2025-0043"
+      ],
+      "cited_budget_ids": [
+        "TASK-2025-0043",
+        "BUD-2024-005"
+      ],
+      "chunk_budgets": {
+        "5801": "BUD-2024-005",
+        "4643": "TASK-2025-0017",
+        "4847": "TASK-2025-0025",
+        "5374": "TASK-2025-0043",
+        "5800": "BUD-2024-005"
+      },
+      "ground_truth": "The product catalog API provides a GraphQL catalog with faceted search, inventory availability, and multi-currency pricing backed by Elasticsearch for 150 hours. The cart and checkout service delivers a stateless cart with a promotion engine, tax calculation, and checkout orchestration integrated with the payment provider for 140 hours. The personalized recommendations engine serves collaborative-filtering recommendations from a feature store through a low-latency API for product and cart pages for 110 hours. The storefront PWA consumes the headless APIs with server-side rendering for SEO for 60 hours.",
+      "answer": "Total estimated hours: 290h\nDuration: 6 weeks\nModule: Product Catalog\n  - Product catalog model: 40h\nModule: Shopping Cart and Checkout\n  - Cart and checkout service: 140h\nModule: Personalized Recommendations\n  - Personalized recommendations: 110h\nModule: Headless Storefront\n  - Headless storefront integration: insufficient historical data\nAssumptions:\n  - Headless storefront integration effort is not estimated because the retrieved historical components do not cover implementation of the headless storefront layer. (The retrieved evidence covers catalog, cart/checkout, and recommendations, but not the storefront integration itself.)\n  - The six-week calendar duration is a planning-level estimate derived from the 290 grounded effort hours; historical sources provide no schedule or team-capacity information. (No retrieved source specifies delivery duration or staffing assumptions.)\nReasoning: The grounded effort is the sum of the directly supported component estimates: 40 hours for the catalog model, 140 hours for cart and checkout, and 110 hours for personalized recommendations. Headless storefront integration is explicitly ungrounded because no retrieved component covers that scope; it is excluded from the total. Calendar duration is a planning assumption, not a historical schedule figure.",
+      "contexts_count": 5,
+      "confidence": "medium",
+      "total_estimated_hours": 290,
+      "duration_weeks": 6,
+      "citation_report": {
+        "total_lines": 4,
+        "grounded_lines": 3,
+        "dangling_lines": 0,
+        "insufficient_lines": 1,
+        "verified_citations": [
+          5374,
+          5800,
+          5801
+        ],
+        "dangling_citations": [],
+        "lines": [
+          {
+            "module_name": "Product Catalog",
+            "task_name": "Product catalog model",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5374
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "TASK-2025-0043"
+            ]
+          },
+          {
+            "module_name": "Shopping Cart and Checkout",
+            "task_name": "Cart and checkout service",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5800
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-005"
+            ]
+          },
+          {
+            "module_name": "Personalized Recommendations",
+            "task_name": "Personalized recommendations",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5801
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-005"
+            ]
+          },
+          {
+            "module_name": "Headless Storefront",
+            "task_name": "Headless storefront integration",
+            "status": "insufficient",
+            "cited_chunk_ids": [],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": []
+          }
+        ]
+      },
+      "faithfulness": 0.6429,
+      "answer_relevancy": 0.1958,
+      "context_precision": 0.7,
+      "context_recall": 0.5
+    },
+    {
+      "id": "Q3",
+      "sector": "healthcare",
+      "query": "Telemedicine platform for patient appointment scheduling and video consultations with HL7 FHIR integration and clinical records.",
+      "relevant_budget_ids": [
+        "BUD-2024-009",
+        "BUD-2024-010",
+        "TASK-2025-0011",
+        "TASK-2024-0028",
+        "TASK-2025-0053"
+      ],
+      "retrieved_budget_ids": [
+        "TASK-2025-0011",
+        "BUD-2024-009",
+        "TASK-2025-0053"
+      ],
+      "cited_budget_ids": [
+        "TASK-2025-0011",
+        "TASK-2025-0053",
+        "BUD-2024-009"
+      ],
+      "chunk_budgets": {
+        "4498": "TASK-2025-0011",
+        "4501": "TASK-2025-0011",
+        "5814": "BUD-2024-009",
+        "5815": "BUD-2024-009",
+        "5592": "TASK-2025-0053"
+      },
+      "ground_truth": "The FHIR integration layer implements HL7 FHIR R4 integration mapping internal patient and encounter records to the hospital EHR, including terminology mapping and audit logging, for 190 hours. The appointment scheduling engine manages clinician availability, resource booking, reminders, and a waitlist for cancellations for 150 hours. Telemedicine video sessions provide WebRTC-based video consultations with a waiting room, in-call notes, and secure recording consent handling for 160 hours. The consent and audit module adds GDPR-aligned consent capture and an immutable access audit trail for protected health information for 60 hours.",
+      "answer": "Total estimated hours: 224h\nDuration: 12 weeks\nModule: Patient appointment scheduling\n  - Appointment scheduling: 150h\nModule: Video consultations\n  - Video consultation session: 36h\nModule: FHIR integration and clinical records\n  - HL7 FHIR integration: 38h\n  - Clinical records management: insufficient historical data\nAssumptions:\n  - Broader clinical records management beyond FHIR interoperability is not estimated. (The retrieved historical evidence covers FHIR integration in a clinical-records context but does not provide an effort estimate for clinical records management itself.)\n  - The schedule duration is a planning approximation based on the grounded total effort; no historical calendar schedule or delivery-team capacity was provided. (The source chunks provide component effort in hours, but do not provide calendar duration or team staffing.)\nReasoning: The grounded effort totals 224 hours: 150 hours for appointment scheduling, 36 hours for a telemedicine video session, and 38 hours for HL7/FHIR integration. These use comparable healthcare project components. Clinical records management beyond FHIR integration lacks historical effort evidence and is excluded from the total.",
+      "contexts_count": 5,
+      "confidence": "medium",
+      "total_estimated_hours": 224,
+      "duration_weeks": 12,
+      "citation_report": {
+        "total_lines": 4,
+        "grounded_lines": 3,
+        "dangling_lines": 0,
+        "insufficient_lines": 1,
+        "verified_citations": [
+          4501,
+          5592,
+          5814
+        ],
+        "dangling_citations": [],
+        "lines": [
+          {
+            "module_name": "Patient appointment scheduling",
+            "task_name": "Appointment scheduling",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5814
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-009"
+            ]
+          },
+          {
+            "module_name": "Video consultations",
+            "task_name": "Video consultation session",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              4501
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "TASK-2025-0011"
+            ]
+          },
+          {
+            "module_name": "FHIR integration and clinical records",
+            "task_name": "HL7 FHIR integration",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5592
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "TASK-2025-0053"
+            ]
+          },
+          {
+            "module_name": "FHIR integration and clinical records",
+            "task_name": "Clinical records management",
+            "status": "insufficient",
+            "cited_chunk_ids": [],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": []
+          }
+        ]
+      },
+      "faithfulness": 0.5,
+      "answer_relevancy": 0.3113,
+      "context_precision": 0.8056,
+      "context_recall": 0.5
+    },
+    {
+      "id": "Q4",
+      "sector": "industrial",
+      "query": "Industrial IoT platform ingesting sensor telemetry for predictive maintenance and SCADA equipment monitoring in a factory.",
+      "relevant_budget_ids": [
+        "BUD-2024-013",
+        "BUD-2024-015",
+        "TASK-2024-0016",
+        "TASK-2024-0023",
+        "TASK-2025-0042"
+      ],
+      "retrieved_budget_ids": [
+        "BUD-2024-013",
+        "TASK-2025-0042",
+        "TASK-2024-0016"
+      ],
+      "cited_budget_ids": [
+        "TASK-2024-0016",
+        "BUD-2024-013"
+      ],
+      "chunk_budgets": {
+        "5826": "BUD-2024-013",
+        "5337": "TASK-2025-0042",
+        "5335": "TASK-2025-0042",
+        "4628": "TASK-2024-0016",
+        "5828": "BUD-2024-013"
+      },
+      "ground_truth": "Sensor telemetry ingestion handles MQTT-based ingestion of machine sensor telemetry into a time-series store with edge buffering and out-of-order handling for 170 hours. Predictive maintenance models provide anomaly detection and remaining-useful-life models that flag machines at risk of failure and schedule maintenance windows for 200 hours. SCADA dashboard integration delivers read-only integration with the plant SCADA system to overlay predictive alerts on existing operator dashboards for 130 hours.",
+      "answer": "Total estimated hours: 348h\nDuration: 9 weeks\nModule: Sensor telemetry ingestion\n  - Implement sensor telemetry ingestion: 170h\nModule: Predictive maintenance\n  - Implement predictive maintenance anomaly detection: 48h\nModule: SCADA equipment monitoring\n  - Integrate SCADA dashboard: 130h\nAssumptions:\n  - The duration estimate assumes work can be scheduled across a nine-week calendar window. (Historical chunks provide effort estimates in hours but do not specify staffing or calendar schedules.)\nReasoning: The three requested capabilities have directly relevant industrial historical components. The estimated hours use the cited component estimates: 170 hours for sensor telemetry ingestion, 48 hours for predictive maintenance anomaly detection, and 130 hours for SCADA dashboard integration. Their sum is 348 hours. The calendar duration is a planning assumption because the sources do not provide schedule or staffing information.",
+      "contexts_count": 5,
+      "confidence": "high",
+      "total_estimated_hours": 348,
+      "duration_weeks": 9,
+      "citation_report": {
+        "total_lines": 3,
+        "grounded_lines": 3,
+        "dangling_lines": 0,
+        "insufficient_lines": 0,
+        "verified_citations": [
+          4628,
+          5826,
+          5828
+        ],
+        "dangling_citations": [],
+        "lines": [
+          {
+            "module_name": "Sensor telemetry ingestion",
+            "task_name": "Implement sensor telemetry ingestion",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5826
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-013"
+            ]
+          },
+          {
+            "module_name": "Predictive maintenance",
+            "task_name": "Implement predictive maintenance anomaly detection",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              4628
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "TASK-2024-0016"
+            ]
+          },
+          {
+            "module_name": "SCADA equipment monitoring",
+            "task_name": "Integrate SCADA dashboard",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5828
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-013"
+            ]
+          }
+        ]
+      },
+      "faithfulness": 0.7692,
+      "answer_relevancy": 0.4633,
+      "context_precision": 0.7,
+      "context_recall": 0.6667
+    },
+    {
+      "id": "Q5",
+      "sector": "finance",
+      "query": "Real-time payments gateway with fraud detection, settlement reconciliation, and a transaction ledger.",
+      "relevant_budget_ids": [
+        "BUD-2024-001",
+        "TASK-2024-0003",
+        "TASK-2024-0038",
+        "TASK-2025-0041",
+        "TASK-2024-0054",
+        "TASK-2024-0059"
+      ],
+      "retrieved_budget_ids": [
+        "BUD-2024-003",
+        "TASK-2024-0059",
+        "BUD-2024-001",
+        "TASK-2025-0041"
+      ],
+      "cited_budget_ids": [
+        "BUD-2024-001",
+        "BUD-2024-003"
+      ],
+      "chunk_budgets": {
+        "5794": "BUD-2024-003",
+        "5746": "TASK-2024-0059",
+        "5786": "BUD-2024-001",
+        "5318": "TASK-2025-0041",
+        "5795": "BUD-2024-003"
+      },
+      "ground_truth": "The payment gateway core implements a high-throughput payment authorization and capture service with idempotency keys, retry semantics, and pluggable acquirer adapters for 220 hours. Real-time fraud detection performs streaming fraud scoring on the authorization path using velocity rules and a gradient-boosted model served with sub-50ms latency for 200 hours. Settlement reconciliation handles daily settlement file ingestion and three-way reconciliation between gateway, acquirer, and ledger with exception queues for 120 hours. The transaction ledger service provides a double-entry transaction ledger with idempotent writes, daily reconciliation jobs, and an audit trail for 140 hours.",
+      "answer": "Total estimated hours: 260h\nDuration: 6 weeks\nModule: Settlement reconciliation\n  - Settlement reconciliation: 120h\nModule: Transaction ledger\n  - Transaction ledger service: 140h\nModule: Payment processing\n  - Real-time payment processing: insufficient historical data\nModule: Fraud detection\n  - Fraud detection: insufficient historical data\nAssumptions:\n  - Real-time payment processing is not included in the hours total because the retrieved historical references do not provide an estimate for that capability. (The project brief requests real-time payment processing, but the supplied references do not cover its implementation.)\n  - Fraud detection is not included in the hours total because the retrieved historical references do not provide an estimate for that capability. (The project brief requests fraud detection, but the supplied references do not describe or estimate fraud detection work.)\n  - The six-week duration is a planning estimate for the grounded 260-hour scope and does not include unestimated payment processing or fraud detection. (Historical references provide effort hours but no calendar schedule or team-capacity information.)\nReasoning: The estimate sums the directly cited historical components for settlement reconciliation (120 hours) and transaction ledger service (140 hours), totaling 260 hours. Real-time payment processing and fraud detection lack supporting historical estimates and are explicitly excluded. Calendar duration is a planning estimate rather than a duration stated in the retrieved references.",
+      "contexts_count": 5,
+      "confidence": "medium",
+      "total_estimated_hours": 260,
+      "duration_weeks": 6,
+      "citation_report": {
+        "total_lines": 4,
+        "grounded_lines": 2,
+        "dangling_lines": 0,
+        "insufficient_lines": 2,
+        "verified_citations": [
+          5786,
+          5794
+        ],
+        "dangling_citations": [],
+        "lines": [
+          {
+            "module_name": "Settlement reconciliation",
+            "task_name": "Settlement reconciliation",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5794
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-003"
+            ]
+          },
+          {
+            "module_name": "Transaction ledger",
+            "task_name": "Transaction ledger service",
+            "status": "grounded",
+            "cited_chunk_ids": [
+              5786
+            ],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": [
+              "BUD-2024-001"
+            ]
+          },
+          {
+            "module_name": "Payment processing",
+            "task_name": "Real-time payment processing",
+            "status": "insufficient",
+            "cited_chunk_ids": [],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": []
+          },
+          {
+            "module_name": "Fraud detection",
+            "task_name": "Fraud detection",
+            "status": "insufficient",
+            "cited_chunk_ids": [],
+            "missing_chunk_ids": [],
+            "cited_budget_ids": []
+          }
+        ]
+      },
+      "faithfulness": 0.375,
+      "answer_relevancy": 0.1992,
+      "context_precision": 1.0,
+      "context_recall": 0.5
+    }
+  ]
+}
