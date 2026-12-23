@@ -40,7 +40,7 @@ flowchart TD
     PgVector --> VectorRepo
     VectorRepo --> Rerank["Optional CrossEncoderReranker + Temporal Decay + Diversity Cap"]
     Rerank -->|"Search routes"| SearchDone(["200 OK (SearchResponse, low_confidence)"])
-    Rerank -->|"Estimate route"| Estimator["RagEstimator (XML Context -> LLM -> Citation Validation)"]
+    Rerank -->|"Estimate route"| Estimator["RagEstimator (XML Context -> LLM -> Line-Level Citation Verification)"]
     Estimator --> EstimateDone(["200 OK (Grounded Estimate)"])
 ```
 

@@ -4,7 +4,7 @@
 
 The grounded generation stage completes the 5-stage RAG estimation pipeline (`reformulate -> retrieve -> context_assembly -> generate -> validate`), turning retrieved historical budget chunks into citation-verified, hours-based software effort estimates (also exposed over HTTP via `POST /api/v1/estimate/from-transcript` in [RAG API Security & Isolation](rag-api-security.md)).
 
-- **Schemas**: [`rag_estimation.py`](../backend/src/aie_estimator/schemas/rag_estimation.py) defines `EstimateFromTranscriptRequest`, `SourceReference`, `SourceCitation`, `Assumption`, `TaskItem` (with `grounded` integrity validation), `WorkModule`, `Estimate`, `LineCitationStatus`, `LineCitation`, `CitationReport`, and `AssembleResult` (`extra="forbid"`, `str_strip_whitespace=True`) aligned to historical hours units.
+- **Schemas**: [`rag_estimation.py`](../backend/src/aie_estimator/schemas/rag_estimation.py) defines `EstimateFromTranscriptRequest`, `SourceReference`, `SourceCitation`, `Assumption`, `TaskItem` (with `grounded` integrity validation), `WorkModule`, `Estimate`, `LineCitationStatus`, `LineCitation`, `CitationReport`, `RagEstimationResult`, and `AssembleResult` (`extra="forbid"`, `str_strip_whitespace=True`) aligned to historical hours units.
 - **Context Assembly**: [`context_assembler.py`](../backend/src/aie_estimator/generation/rag/context_assembler.py) implements `_wrap_chunk`, `apply_u_order_pattern`, `truncate_to_token_budget`, and `build_context_block` using [`count_tokens`](../backend/src/aie_estimator/generation/rag/embedding/tokenizer.py) to truncate whole `<source>` blocks before optional Lost-in-the-Middle U-pattern reordering.
 - **Multi-Query Retrieval**: [`SemanticRetriever.search_by_queries`](../backend/src/aie_estimator/generation/rag/retriever.py) consumes reformulated `sub_queries` via single-query delegation (`len == 1`) or one batched `embed_many` call, concurrent `asyncio.gather` repository lookups, and default `fusion="round_robin"` interleaving ([`round_robin_merge`](../backend/src/aie_estimator/generation/rag/fusion.py)) before applying the `max_chunks_per_document` limit once across the combined list, pinned explicitly to `document_types=["historical_budget"]`.
 - **Prompt Templates & Validation**: [`rag_estimation/v2/`](../backend/src/aie_estimator/foundation/prompts/rag_estimation/v2/system.j2) (`system.j2`, `user.j2`; default while retaining `rag_estimation/v1/`) renders under `StrictUndefined` via [`render_rag_estimation_prompt`](../backend/src/aie_estimator/foundation/prompts/loader.py), and [`validation.py`](../backend/src/aie_estimator/generation/rag/validation.py) enforces `verify_citations` (`CitationReport`) and grounded-only `check_coherence`.
@@ -69,6 +69,7 @@ RAG_INPUT_CONTEXT_MAX_TOKENS=4000
 RAG_CONTEXT_USE_U_PATTERN=true
 RAG_GENERATION_MODEL=reasoner-fast
 RAG_OUTPUT_GENERATION_MAX_TOKENS=8000
+RAG_ESTIMATION_PROMPT_VERSION=v2
 ```
 
 ---
